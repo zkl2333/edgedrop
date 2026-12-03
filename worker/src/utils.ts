@@ -1,5 +1,29 @@
+import type { Env, UploadLimits } from "./types";
+
 export const SERVICE_NAME = "demo-share";
-export const SERVICE_VERSION = "0.1.0";
+export const SERVICE_VERSION = "0.2.0";
+
+export const DEFAULT_MAX_DEMO_BYTES = 20 * 1024 * 1024; // 20 MiB
+export const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MiB
+export const DEFAULT_MAX_FILES = 500;
+export const DEFAULT_MAX_REQUEST_BYTES = 30 * 1024 * 1024; // 30 MiB
+
+function parsePositiveInt(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw === null) return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export function getUploadLimits(env: Env): UploadLimits {
+  return {
+    maxDemoBytes: parsePositiveInt(env.MAX_DEMO_BYTES, DEFAULT_MAX_DEMO_BYTES),
+    maxFileBytes: parsePositiveInt(env.MAX_FILE_BYTES, DEFAULT_MAX_FILE_BYTES),
+    maxFiles: parsePositiveInt(env.MAX_FILES, DEFAULT_MAX_FILES),
+    maxRequestBytes: parsePositiveInt(env.MAX_REQUEST_BYTES, DEFAULT_MAX_REQUEST_BYTES),
+  };
+}
 
 const RESERVED_SLUGS = new Set(["api", "mcp", "health", "robots.txt", "favicon.ico"]);
 const SLUG_REGEX = /^[a-z0-9][a-z0-9-]{1,62}$/;

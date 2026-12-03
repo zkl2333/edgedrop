@@ -163,7 +163,7 @@ async function handleToolCall(
         if (typeof args.slug !== "string" || !args.slug.trim()) {
           throw new ValidationError("Argument 'slug' is required");
         }
-        const result = await deleteDemo(env, args.slug);
+        const result = await deleteDemo(env, args.slug, origin);
         return {
           content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
           structuredContent: result,

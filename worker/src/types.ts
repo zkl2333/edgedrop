@@ -1,6 +1,24 @@
 export interface Env {
   DEMOS: R2Bucket;
   API_TOKEN: string;
+  MAX_DEMO_BYTES?: string;
+  MAX_FILE_BYTES?: string;
+  MAX_FILES?: string;
+  MAX_REQUEST_BYTES?: string;
+}
+
+export interface UploadLimits {
+  maxDemoBytes: number;
+  maxFileBytes: number;
+  maxFiles: number;
+  maxRequestBytes: number;
+}
+
+export interface CleanupResult {
+  ok: true;
+  scannedDemos: number;
+  expiredSlugs: string[];
+  deletedObjects: number;
 }
 
 export interface DemoFileMeta {

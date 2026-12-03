@@ -47,8 +47,9 @@ flowchart LR
 demo-share/
 ├── worker/                     # Cloudflare Worker（TypeScript，零运行时依赖）
 │   ├── src/
-│   │   ├── index.ts            # 路由分发：公开访问、密码解锁、/api/* 管理接口、/mcp
-│   │   ├── storage.ts          # R2 读写、原地更新旧文件清理、列表与删除
+│   │   ├── index.ts            # 路由分发：Edge Cache、公开访问、密码解锁、/api/*、/mcp 与定时清理
+│   │   ├── cache.ts            # Cloudflare caches.default 规范键与主动失效
+│   │   ├── storage.ts          # R2 读写、上传大小硬上限、原地旧文件与过期对象清理
 │   │   ├── mcp.ts              # Streamable HTTP JSON-RPC 2.0 MCP 服务
 │   │   ├── crypto.ts           # 恒定时间鉴权、加盐 SHA-256、HMAC-SHA256 Cookie 签名
 │   │   ├── pages.ts            # 内置首页 / 404 / 410 / 密码输入页（无外链纯内联）
@@ -228,6 +229,9 @@ Skill 源码位于 [`skills/demo-share/SKILL.md`](./skills/demo-share/SKILL.md)�
 - **恒定时间鉴权比对**：管理 API 与 `/mcp` 均对 `API_TOKEN` 进行 SHA-256 恒定时间比对，避免时序侧信道泄露。
 - **独立密码门禁**：每个 Demo 密码均使用随机盐值 SHA-256 存储，解锁后签发绑定 `slug + passwordHash` 的 `HMAC-SHA256` Cookie（`HttpOnly; Secure; SameSite=Lax; Path=/<slug>/`），改密后旧 Cookie 自动失效。
 - **路径穿越防护**：原始 URL 与上传相对路径双重拦截 `..`、反斜杠、空字节及内部保留路径（`_meta.json`、`_unlock`）。
+- **边缘缓存（Edge Cache）**：公开非加密 Demo 的 `GET`/`HEAD` 请求自动走 Cloudflare `caches.default`（规范化 URL 忽略无关 query 防穿透，最长缓存 60s，响应头返回 `X-Demo-Cache: HIT | MISS | BYPASS`）。加密 Demo 与剩余不足 5 秒的 Demo 一律 `BYPASS` 不入缓存；原地更新、加密码或删除时同步主动失效对应缓存。
+- **上传大小硬上限（`413 Payload Too Large`）**：支持通过环境变量配置 `MAX_REQUEST_BYTES`（默认 30 MiB，在 `/api/publish` 与 `/mcp` 前置检查 `Content-Length`）、`MAX_DEMO_BYTES`（默认 20 MiB 单次解码总大小）、`MAX_FILE_BYTES`（默认 10 MiB 单文件大小）与 `MAX_FILES`（默认 500 文件），全部在写 R2 前拦截，`GET /health` 会同步返回当前 `limits` 配额。
+- **过期对象自动物理回收**：内置每日 Cron Trigger（`0 3 * * *` UTC）扫描并物理删除已过期的 `demos/<slug>/*` R2 对象；同时提供鉴权管理接口 `POST /api/cleanup` 支持按需手动立即回收。
 - **凭据隔离**：`worker/wrangler.toml` 默认被 `.gitignore` 忽略，本地配置强制 `0600` 权限。
 
 ---

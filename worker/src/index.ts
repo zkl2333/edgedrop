@@ -1,3 +1,4 @@
+import { buildCanonicalCacheKey } from "./cache";
 import {
   signUnlockCookie,
   timingSafeEqualString,
@@ -12,9 +13,19 @@ import {
   renderNotFoundPage,
   renderUnlockPage,
 } from "./pages";
-import { deleteDemo, getDemoFile, getDemoMeta, listDemos, publishDemo, ValidationError } from "./storage";
+import {
+  cleanupExpiredDemos,
+  deleteDemo,
+  getDemoFile,
+  getDemoMeta,
+  headDemoFile,
+  listDemos,
+  publishDemo,
+  ValidationError,
+} from "./storage";
 import type { Env, PublishRequest } from "./types";
 import {
+  getUploadLimits,
   guessContentType,
   hasRawPathTraversal,
   htmlResponse,
@@ -123,21 +134,59 @@ async function handleUnlockPost(request: Request, env: Env, slug: string): Promi
   });
 }
 
+function checkContentLengthLimit(
+  request: Request,
+  env: Env,
+): { contentLength: number; maxRequestBytes: number } | null {
+  const raw = request.headers.get("Content-Length");
+  if (!raw) return null;
+  const contentLength = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(contentLength) || contentLength < 0) return null;
+  const { maxRequestBytes } = getUploadLimits(env);
+  if (contentLength > maxRequestBytes) {
+    return { contentLength, maxRequestBytes };
+  }
+  return null;
+}
+
 async function handlePublicDemoGet(
   request: Request,
   env: Env,
+  ctx: ExecutionContext,
   slug: string,
   rawSubPath: string,
 ): Promise<Response> {
-  const meta = await getDemoMeta(env, slug);
-  if (!meta) {
-    return htmlResponse(renderNotFoundPage(`/${slug}/${rawSubPath}`), 404);
-  }
-  if (meta.expiresAt && Date.now() > Date.parse(meta.expiresAt)) {
-    return htmlResponse(renderExpiredPage(slug, meta.expiresAt), 410);
+  const cache = typeof caches !== "undefined" ? caches.default : undefined;
+  const cacheKey = buildCanonicalCacheKey(request.url);
+
+  // 1. Edge Cache lookup (only public non-password demos are ever stored here,
+  //    and in-place updates / password additions / deletes purge this key synchronously)
+  if (cache) {
+    const cached = await cache.match(cacheKey);
+    if (cached) {
+      const hitHeaders = new Headers(cached.headers);
+      hitHeaders.set("X-Demo-Cache", "HIT");
+      if (request.method === "HEAD") {
+        return new Response(null, { status: cached.status, headers: hitHeaders });
+      }
+      return new Response(cached.body, { status: cached.status, headers: hitHeaders });
+    }
   }
 
-  // Password gate
+  const meta = await getDemoMeta(env, slug);
+  if (!meta) {
+    return htmlResponse(renderNotFoundPage(`/${slug}/${rawSubPath}`), 404, {
+      "X-Demo-Cache": "BYPASS",
+    });
+  }
+  if (meta.expiresAt && Date.now() > Date.parse(meta.expiresAt)) {
+    return htmlResponse(renderExpiredPage(slug, meta.expiresAt), 410, {
+      "Cache-Control": "no-store",
+      "X-Demo-Cache": "BYPASS",
+    });
+  }
+
+  // Password gate (never cached in Edge Cache)
   if (meta.passwordHash) {
     const cookies = parseCookies(request.headers.get("Cookie"));
     const cookieVal = cookies[`demo_auth_${slug}`];
@@ -153,7 +202,10 @@ async function handlePublicDemoGet(
           next: requestedPath,
         }),
         401,
-        { "Cache-Control": "private, no-store" },
+        {
+          "Cache-Control": "private, no-store",
+          "X-Demo-Cache": "BYPASS",
+        },
       );
     }
   }
@@ -177,22 +229,33 @@ async function handlePublicDemoGet(
     relPath = sanitized;
   }
 
-  const obj = await getDemoFile(env, slug, relPath);
+  const isHead = request.method === "HEAD";
+  const obj = isHead
+    ? await headDemoFile(env, slug, relPath)
+    : await getDemoFile(env, slug, relPath);
   if (!obj) {
-    return htmlResponse(renderNotFoundPage(`/${slug}/${relPath}`), 404);
+    return htmlResponse(renderNotFoundPage(`/${slug}/${relPath}`), 404, {
+      "X-Demo-Cache": "BYPASS",
+    });
   }
 
+  const nowMs = Date.now();
+  let isCacheable = false;
   let cacheControl: string;
+
   if (meta.passwordHash) {
     cacheControl = "private, no-store";
   } else if (meta.expiresAt) {
-    const remainingSec = Math.floor((Date.parse(meta.expiresAt) - Date.now()) / 1000);
-    if (remainingSec <= 5) {
-      cacheControl = "no-store";
+    const expiresMs = Date.parse(meta.expiresAt);
+    const maxAge = Math.min(60, Math.floor((expiresMs - nowMs) / 1000) - 1);
+    if (maxAge >= 5) {
+      isCacheable = true;
+      cacheControl = `public, max-age=${maxAge}`;
     } else {
-      cacheControl = `public, max-age=${Math.min(60, remainingSec)}`;
+      cacheControl = "no-store";
     }
   } else {
+    isCacheable = true;
     cacheControl = "public, max-age=60";
   }
 
@@ -202,19 +265,29 @@ async function handlePublicDemoGet(
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Cache-Control": cacheControl,
+    "X-Demo-Cache": isCacheable ? "MISS" : "BYPASS",
   });
   if (obj.httpEtag) {
     headers.set("ETag", obj.httpEtag);
   }
 
-  if (request.method === "HEAD") {
+  if (isHead) {
     return new Response(null, { status: 200, headers });
   }
-  return new Response(obj.body, { status: 200, headers });
+
+  const response = new Response((obj as R2ObjectBody).body, { status: 200, headers });
+  if (isCacheable && cache) {
+    ctx.waitUntil(
+      cache.put(cacheKey, response.clone()).catch(() => {
+        // Ignore transient cache write failures
+      }),
+    );
+  }
+  return response;
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (hasRawPathTraversal(request.url)) {
       return htmlResponse(renderBadRequestPage("Path traversal is not allowed."), 400);
     }
@@ -225,10 +298,17 @@ export default {
 
     // 1. Health & Landing & Static root utilities
     if (pathname === "/health" && (request.method === "GET" || request.method === "HEAD")) {
+      const limits = getUploadLimits(env);
       return jsonResponse({
         ok: true,
         service: SERVICE_NAME,
         version: SERVICE_VERSION,
+        limits: {
+          maxDemoBytes: limits.maxDemoBytes,
+          maxFileBytes: limits.maxFileBytes,
+          maxFiles: limits.maxFiles,
+          maxRequestBytes: limits.maxRequestBytes,
+        },
       });
     }
 
@@ -262,6 +342,22 @@ export default {
           401,
         );
       }
+      if (request.method === "POST") {
+        const exceeded = checkContentLengthLimit(request, env);
+        if (exceeded) {
+          return jsonResponse(
+            {
+              jsonrpc: "2.0",
+              id: null,
+              error: {
+                code: -32000,
+                message: `Payload Too Large: request body (${exceeded.contentLength} bytes) exceeds limit of ${exceeded.maxRequestBytes} bytes`,
+              },
+            },
+            413,
+          );
+        }
+      }
       return handleMcpRequest(request, env, origin);
     }
 
@@ -273,6 +369,16 @@ export default {
 
       try {
         if (pathname === "/api/publish" && request.method === "POST") {
+          const exceeded = checkContentLengthLimit(request, env);
+          if (exceeded) {
+            return jsonResponse(
+              {
+                ok: false,
+                error: `Payload Too Large: request body (${exceeded.contentLength} bytes) exceeds limit of ${exceeded.maxRequestBytes} bytes`,
+              },
+              413,
+            );
+          }
           let body: PublishRequest;
           try {
             body = (await request.json()) as PublishRequest;
@@ -288,10 +394,15 @@ export default {
           return jsonResponse({ ok: true, count: demos.length, demos }, 200);
         }
 
+        if (pathname === "/api/cleanup" && request.method === "POST") {
+          const result = await cleanupExpiredDemos(env, Date.now(), origin);
+          return jsonResponse(result, 200);
+        }
+
         const deleteMatch = /^\/api\/demos\/([^/]+)$/.exec(pathname);
         if (deleteMatch && request.method === "DELETE") {
           const slug = decodeURIComponent(deleteMatch[1]);
-          const result = await deleteDemo(env, slug);
+          const result = await deleteDemo(env, slug, origin);
           return jsonResponse(result, 200);
         }
 
@@ -336,12 +447,22 @@ export default {
       }
 
       if (request.method === "GET" || request.method === "HEAD") {
-        return handlePublicDemoGet(request, env, slug, subPath);
+        return handlePublicDemoGet(request, env, ctx, slug, subPath);
       }
 
       return htmlResponse(renderBadRequestPage("Method not allowed"), 405);
     }
 
     return htmlResponse(renderNotFoundPage(pathname), 404);
+  },
+
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(
+      cleanupExpiredDemos(env).then((result) => {
+        console.log(
+          `[demo-share] scheduled cleanup (${controller.cron}): scanned=${result.scannedDemos} expired=${result.expiredSlugs.length} deletedObjects=${result.deletedObjects}`,
+        );
+      }),
+    );
   },
 };

@@ -47,8 +47,9 @@ flowchart LR
 demo-share/
 ├── worker/                     # Cloudflare Worker (TypeScript, zero runtime deps)
 │   ├── src/
-│   │   ├── index.ts            # Router: public serving, password unlock, /api/*, /mcp
-│   │   ├── storage.ts          # R2 read/write, in-place stale-file cleanup, list & delete
+│   │   ├── index.ts            # Router: Edge Cache, public serving, password unlock, /api/*, /mcp, Cron
+│   │   ├── cache.ts            # Cloudflare caches.default canonical keys & active purge
+│   │   ├── storage.ts          # R2 read/write, size limits, stale-file & expired demo cleanup
 │   │   ├── mcp.ts              # Streamable HTTP JSON-RPC 2.0 MCP server
 │   │   ├── crypto.ts           # Constant-time auth, salted SHA-256, HMAC-SHA256 cookies
 │   │   ├── pages.ts            # Built-in landing / 404 / 410 / unlock pages (zero external CDN)
@@ -212,10 +213,11 @@ All `/api/*` routes require `Authorization: Bearer <YOUR_API_TOKEN>`.
 
 | Endpoint | Method | Purpose |
 | --- | --- | --- |
-| `/health` | `GET` | Public health check (`{ ok, service, version }`) |
+| `/health` | `GET` | Public health check (`{ ok, service, version, limits }`) |
 | `/api/publish` | `POST` | Publish or update a demo (`files`, optional `slug`, `title`, `entry`, `ttl`, `password`, `clearPassword`) |
 | `/api/demos` | `GET` | List all demos with metadata, size, expiration, and lock status |
 | `/api/demos/:slug` | `DELETE` | Delete a demo and remove all R2 objects under `demos/<slug>/` |
+| `/api/cleanup` | `POST` | Manually trigger physical deletion of all expired demos in R2 (`{ ok, scannedDemos, expiredSlugs, deletedObjects }`) |
 
 ---
 
@@ -225,6 +227,9 @@ All `/api/*` routes require `Authorization: Bearer <YOUR_API_TOKEN>`.
 - **Constant-time token comparison**: Bearer tokens are compared with a SHA-256 digest constant-time comparison to prevent timing side-channels.
 - **Per-demo password gate**: Passwords are stored as salted SHA-256 hashes (`sha256:<salt>:<digest>`); unlocking issues an HMAC-SHA256 signed cookie (`HttpOnly; Secure; SameSite=Lax; Path=/<slug>/`) bound to both the slug and current password hash.
 - **Path traversal protection**: Both raw URLs and uploaded relative file paths reject `..`, backslashes, NUL bytes, and reserved internal paths (`_meta.json`, `_unlock`).
+- **Edge Cache (`caches.default`)**: Public non-password demos (`GET`/`HEAD`) are cached at the Cloudflare edge for up to 60s using query-stripped canonical URLs (preventing query-string cache-busting) with `X-Demo-Cache: HIT | MISS | BYPASS`. Password-protected demos and demos expiring within 5 seconds always return `BYPASS` and are never cached; in-place updates, password additions, and deletions synchronously purge cached URLs.
+- **Hard upload size limits (`413 Payload Too Large`)**: Enforces configurable env vars `MAX_REQUEST_BYTES` (default 30 MiB, pre-checked via `Content-Length` on `/api/publish` and `/mcp`), `MAX_DEMO_BYTES` (default 20 MiB total decoded size), `MAX_FILE_BYTES` (default 10 MiB per file), and `MAX_FILES` (default 500) before writing anything to R2. Current limits are exposed on `GET /health`.
+- **Scheduled R2 garbage collection**: A daily Cron Trigger (`0 3 * * *` UTC) physically deletes expired demos and all their R2 objects (`demos/<slug>/*`), and `POST /api/cleanup` lets operators trigger immediate cleanup on demand.
 - **Local secret hygiene**: `worker/wrangler.toml` is gitignored, and `~/.config/demo-share/config.json` is written with `0600` permissions.
 
 ---

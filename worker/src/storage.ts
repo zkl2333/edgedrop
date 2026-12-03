@@ -1,5 +1,7 @@
+import { purgeDemoCache } from "./cache";
 import { hashPassword } from "./crypto";
 import type {
+  CleanupResult,
   DemoFileMeta,
   DemoMeta,
   DemoSummary,
@@ -10,6 +12,7 @@ import type {
 import {
   decodeBase64,
   generateSlug,
+  getUploadLimits,
   guessContentType,
   parseTtl,
   sanitizeRelativePath,
@@ -51,6 +54,10 @@ export async function getDemoFile(env: Env, slug: string, relPath: string): Prom
   return env.DEMOS.get(fileKey(slug, relPath));
 }
 
+export async function headDemoFile(env: Env, slug: string, relPath: string): Promise<R2Object | null> {
+  return env.DEMOS.head(fileKey(slug, relPath));
+}
+
 async function listAllKeys(bucket: R2Bucket, prefix: string): Promise<string[]> {
   const keys: string[] = [];
   let cursor: string | undefined;
@@ -77,8 +84,12 @@ export async function publishDemo(env: Env, origin: string, body: PublishRequest
   if (!Array.isArray(body.files) || body.files.length === 0) {
     throw new ValidationError("Field 'files' must be a non-empty array");
   }
-  if (body.files.length > 500) {
-    throw new ValidationError("Too many files (maximum 500 files per demo)");
+  const limits = getUploadLimits(env);
+  if (body.files.length > limits.maxFiles) {
+    throw new ValidationError(
+      `Too many files (${body.files.length} exceeds limit of ${limits.maxFiles} files per demo)`,
+      413,
+    );
   }
 
   let slug: string;
@@ -92,8 +103,6 @@ export async function publishDemo(env: Env, origin: string, body: PublishRequest
     slug = generateSlug(8);
   }
 
-  const existingMeta = await getDemoMeta(env, slug);
-
   // Validate TTL upfront (compute final expiresAt after file uploads complete)
   const hasExplicitTtl = Object.prototype.hasOwnProperty.call(body, "ttl") && body.ttl !== undefined;
   if (hasExplicitTtl) {
@@ -103,19 +112,7 @@ export async function publishDemo(env: Env, origin: string, body: PublishRequest
     }
   }
 
-  // Password resolution
-  let passwordHash: string | null;
-  if (body.clearPassword === true) {
-    passwordHash = null;
-  } else if (typeof body.password === "string" && body.password.length > 0) {
-    passwordHash = await hashPassword(body.password);
-  } else if (existingMeta) {
-    passwordHash = existingMeta.passwordHash ?? null;
-  } else {
-    passwordHash = null;
-  }
-
-  // Prepare & validate files
+  // Prepare & validate all files BEFORE touching R2
   interface PreparedFile {
     path: string;
     bytes: Uint8Array;
@@ -156,6 +153,21 @@ export async function publishDemo(env: Env, origin: string, body: PublishRequest
       bytes = textEncoder.encode(rawFile.content);
     }
 
+    if (bytes.byteLength > limits.maxFileBytes) {
+      throw new ValidationError(
+        `File '${cleanPath}' is too large (${bytes.byteLength} bytes exceeds per-file limit of ${limits.maxFileBytes} bytes)`,
+        413,
+      );
+    }
+
+    totalBytes += bytes.byteLength;
+    if (totalBytes > limits.maxDemoBytes) {
+      throw new ValidationError(
+        `Total demo size is too large (${totalBytes} bytes exceeds demo limit of ${limits.maxDemoBytes} bytes)`,
+        413,
+      );
+    }
+
     const contentType =
       typeof rawFile.contentType === "string" && rawFile.contentType.trim()
         ? rawFile.contentType.trim()
@@ -163,7 +175,6 @@ export async function publishDemo(env: Env, origin: string, body: PublishRequest
 
     seenPaths.add(cleanPath);
     prepared.push({ path: cleanPath, bytes, contentType });
-    totalBytes += bytes.byteLength;
 
     if (/\.html?$/i.test(cleanPath)) {
       const htmlText = encoding === "utf8" ? rawFile.content : textDecoder.decode(bytes);
@@ -189,6 +200,20 @@ export async function publishDemo(env: Env, origin: string, body: PublishRequest
     entry = firstHtml ? firstHtml.path : prepared[0].path;
   }
 
+  const existingMeta = await getDemoMeta(env, slug);
+
+  // Password resolution
+  let passwordHash: string | null;
+  if (body.clearPassword === true) {
+    passwordHash = null;
+  } else if (typeof body.password === "string" && body.password.length > 0) {
+    passwordHash = await hashPassword(body.password);
+  } else if (existingMeta) {
+    passwordHash = existingMeta.passwordHash ?? null;
+  } else {
+    passwordHash = null;
+  }
+
   const title =
     typeof body.title === "string" && body.title.trim() !== ""
       ? body.title.trim()
@@ -202,12 +227,17 @@ export async function publishDemo(env: Env, origin: string, body: PublishRequest
   });
 
   // Clean up stale files on in-place update
+  const staleRelPaths: string[] = [];
   if (existingMeta) {
     const filesPrefix = `demos/${slug}/files/`;
     const existingKeys = await listAllKeys(env.DEMOS, filesPrefix);
     const staleKeys = existingKeys.filter((k) => {
       const rel = k.slice(filesPrefix.length);
-      return !seenPaths.has(rel);
+      if (!seenPaths.has(rel)) {
+        staleRelPaths.push(rel);
+        return true;
+      }
+      return false;
     });
     if (staleKeys.length > 0) {
       for (let i = 0; i < staleKeys.length; i += 500) {
@@ -251,6 +281,18 @@ export async function publishDemo(env: Env, origin: string, body: PublishRequest
   await env.DEMOS.put(metaKey(slug), JSON.stringify(meta, null, 2), {
     httpMetadata: { contentType: "application/json; charset=utf-8" },
   });
+
+  // Synchronously purge edge cache for old + new URLs in this POP
+  const pathsToPurge = new Set<string>(["index.html", entry]);
+  for (const f of prepared) pathsToPurge.add(f.path);
+  for (const rel of staleRelPaths) pathsToPurge.add(rel);
+  if (existingMeta) {
+    if (existingMeta.entry) pathsToPurge.add(existingMeta.entry);
+    if (Array.isArray(existingMeta.files)) {
+      for (const f of existingMeta.files) pathsToPurge.add(f.path);
+    }
+  }
+  await purgeDemoCache(origin, slug, pathsToPurge);
 
   const cleanOrigin = origin.replace(/\/+$/, "");
   return {
@@ -307,19 +349,100 @@ export async function listDemos(env: Env, origin: string): Promise<DemoSummary[]
 export async function deleteDemo(
   env: Env,
   rawSlug: string,
+  origin?: string,
 ): Promise<{ ok: true; slug: string; deletedObjects: number }> {
   const slug = String(rawSlug || "").trim().toLowerCase();
   const slugErr = validateSlug(slug);
   if (slugErr) {
     throw new ValidationError(slugErr);
   }
+  const existingMeta = await getDemoMeta(env, slug);
+  const filesPrefix = `demos/${slug}/files/`;
   const keys = await listAllKeys(env.DEMOS, `demos/${slug}/`);
   for (let i = 0; i < keys.length; i += 500) {
     await env.DEMOS.delete(keys.slice(i, i + 500));
   }
+
+  const pathsToPurge = new Set<string>(["index.html"]);
+  if (existingMeta?.entry) pathsToPurge.add(existingMeta.entry);
+  if (Array.isArray(existingMeta?.files)) {
+    for (const f of existingMeta.files) pathsToPurge.add(f.path);
+  }
+  for (const key of keys) {
+    if (key.startsWith(filesPrefix)) {
+      pathsToPurge.add(key.slice(filesPrefix.length));
+    }
+  }
+  await purgeDemoCache(origin, slug, pathsToPurge);
+
   return {
     ok: true,
     slug,
     deletedObjects: keys.length,
+  };
+}
+
+export async function cleanupExpiredDemos(
+  env: Env,
+  nowMs = Date.now(),
+  origin?: string,
+): Promise<CleanupResult> {
+  const allKeys = await listAllKeys(env.DEMOS, "demos/");
+  const metaKeys = allKeys.filter((k) => k.endsWith("/_meta.json"));
+  const expiredEntries: Array<{ slug: string; paths: Set<string> }> = [];
+
+  await runInBatches(metaKeys, 10, async (key) => {
+    const obj = await env.DEMOS.get(key);
+    if (!obj) return;
+    try {
+      const meta = (await obj.json()) as DemoMeta;
+      if (!meta.expiresAt) return;
+      const expiresMs = Date.parse(meta.expiresAt);
+      if (!Number.isFinite(expiresMs) || nowMs <= expiresMs) return;
+
+      const keyMatch = /^demos\/([^/]+)\/_meta\.json$/.exec(key);
+      const slug = meta.slug || (keyMatch ? keyMatch[1] : "");
+      if (!slug) return;
+
+      const paths = new Set<string>(["index.html"]);
+      if (meta.entry) paths.add(meta.entry);
+      if (Array.isArray(meta.files)) {
+        for (const f of meta.files) paths.add(f.path);
+      }
+      expiredEntries.push({ slug, paths });
+    } catch {
+      // ignore corrupted meta
+    }
+  });
+
+  const expiredSlugs: string[] = [];
+  let deletedObjects = 0;
+
+  for (const entry of expiredEntries) {
+    const prefix = `demos/${entry.slug}/`;
+    const filesPrefix = `demos/${entry.slug}/files/`;
+    const slugKeys = await listAllKeys(env.DEMOS, prefix);
+    for (let i = 0; i < slugKeys.length; i += 500) {
+      await env.DEMOS.delete(slugKeys.slice(i, i + 500));
+    }
+    deletedObjects += slugKeys.length;
+    expiredSlugs.push(entry.slug);
+
+    if (origin) {
+      for (const k of slugKeys) {
+        if (k.startsWith(filesPrefix)) {
+          entry.paths.add(k.slice(filesPrefix.length));
+        }
+      }
+      await purgeDemoCache(origin, entry.slug, entry.paths);
+    }
+  }
+
+  expiredSlugs.sort();
+  return {
+    ok: true,
+    scannedDemos: metaKeys.length,
+    expiredSlugs,
+    deletedObjects,
   };
 }

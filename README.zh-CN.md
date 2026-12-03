@@ -24,6 +24,7 @@
 | 单页密码门禁（`--password`） | **支持（加盐 SHA-256 + HMAC Cookie）** | 付费套餐 | 不支持 |
 | 原生 Remote MCP（`/mcp`） | **支持（Streamable HTTP）** | 不支持 | 不支持 |
 | 标准 Agent Skill（`npx skills add`） | **支持** | 不支持 | 不支持 |
+| 原生人机双用首页 `/` 与 `/llms.txt` | **支持（人类引导页 + AI Markdown 端点 + `Accept` 协商）** | 不支持 | 不支持 |
 | 海外慢 CDN 外链预检提醒 | **支持（本地 + 服务端双检查）** | 不支持 | 不支持 |
 | 托管成本 | **Cloudflare 免费额度 $0 起步** | 免费 / 付费 | 免费 |
 
@@ -47,13 +48,15 @@ flowchart LR
 demo-share/
 ├── worker/                     # Cloudflare Worker（TypeScript，零运行时依赖）
 │   ├── src/
-│   │   ├── index.ts            # 路由分发：Edge Cache、公开访问、密码解锁、/api/*、/mcp 与定时清理
+│   │   ├── index.ts            # 路由分发：/、/llms.txt、Edge Cache、公开访问、密码解锁、/api/*、/mcp 与定时清理
+│   │   ├── homePage.ts         # 原生人机引导首页 GET /（零外链，服务端直出当前域名/限额/TTL 策略）
+│   │   ├── llms.ts             # 原生 GET /llms.txt（AI Agent 直读 Markdown 规范端点）
 │   │   ├── cache.ts            # Cloudflare caches.default 规范键与主动失效
 │   │   ├── storage.ts          # R2 读写、上传大小硬上限、原地旧文件与过期对象清理
 │   │   ├── mcp.ts              # Streamable HTTP JSON-RPC 2.0 MCP 服务
 │   │   ├── crypto.ts           # 恒定时间鉴权、加盐 SHA-256、HMAC-SHA256 Cookie 签名
-│   │   ├── pages.ts            # 内置首页 / 404 / 410 / 密码输入页（无外链纯内联）
-│   │   ├── utils.ts            # MIME 推断、路径穿越防护、TTL 解析、慢 CDN 扫描
+│   │   ├── pages.ts            # 内置 400 / 404 / 410 / 密码输入页（无外链纯内联）
+│   │   ├── utils.ts            # MIME 推断、内容协商、路径穿越防护、TTL 解析、慢 CDN 扫描
 │   │   └── types.ts            # 类型定义
 │   ├── wrangler.example.toml   # Wrangler 配置模板（真实 wrangler.toml 已加入 .gitignore）
 │   ├── package.json
@@ -66,7 +69,7 @@ demo-share/
 │   └── demo-share/
 │       └── SKILL.md            # 标准 Agent Skill 定义
 ├── examples/
-│   └── hello.html              # 零外链交互示例页
+│   └── hello.html              # 零外链轻量交互示例页（~4.5 KB）
 ├── package.json
 └── LICENSE
 ```
@@ -102,13 +105,20 @@ npm run setup
 > node scripts/setup.mjs --dry-run
 > ```
 
-### 发布第一个示例页
+### 访问原生首页 `/` 与 `/llms.txt`，并发布第一个示例页
+
+部署完成后，直接访问 `https://demo.example.com/` 即可看到 Worker 原生渲染的**人机双用引导页**（绝不暴露已发布 Demo 列表），内置当前实例限额、TTL 策略与一键「复制给 AI」按钮（只复制一句指向 `https://demo.example.com/llms.txt` 的精简提示词，发给任意 AI 即可读懂并自动接入）。
+
+- **浏览器 / 人类访问**：`https://demo.example.com/`
+- **AI Agent 直读**：`https://demo.example.com/llms.txt`（也支持 `GET /` 携带 `Accept: text/markdown` 内容协商直出）
+
+用自带的轻量示例测试发布链路：
 
 ```bash
 demo-share ./examples/hello.html --slug hello --title "Hello demo-share"
 ```
 
-在浏览器打开 `https://demo.example.com/hello/` 即可看到带 `/health` 实时测速与 Canvas 交互波形的示例页面。
+在浏览器打开 `https://demo.example.com/hello/` 即可看到零外链交互示例页。
 
 ---
 
@@ -239,7 +249,7 @@ Skill 源码位于 [`skills/demo-share/SKILL.md`](./skills/demo-share/SKILL.md)�
 | 场景方案 | `DEFAULT_TTL` | `ALLOW_PERMANENT` | `MAX_TTL` | `PINNED_SLUGS` | 适用场景 |
 | --- | --- | --- | --- | --- | --- |
 | **个人私用（开源默认模板）** | `"30d"` | `"true"` | `"365d"` | _(可选)_ | 个人自建实例，默认 30 天自动清理，需要长期留存时可随时显式 `--ttl never` |
-| **公域 / 团队共享（防堆积）** | `"30d"` | `"false"` | `"365d"` | `"hello"` | 防止 R2 长期堆积无主旧页，只对白名单引导页开放永久留存 |
+| **公域 / 团队共享（防堆积）** | `"30d"` | `"false"` | `"365d"` | _(可选)_ | 防止 R2 长期堆积无主旧页（首页 `/` 与 `/llms.txt` 均由 Worker 原生提供，不占 R2 空间） |
 
 **未传 `--ttl` 时的行为约定**：
 - 新建 Demo：自动套用 `DEFAULT_TTL`（仅当 `DEFAULT_TTL = "never"` 且允许永久时为 `null`）。
@@ -252,7 +262,7 @@ Skill 源码位于 [`skills/demo-share/SKILL.md`](./skills/demo-share/SKILL.md)�
 {
   "ok": true,
   "service": "demo-share",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "limits": {
     "maxDemoBytes": 20971520,
     "maxFileBytes": 10485760,

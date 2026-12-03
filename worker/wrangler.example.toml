@@ -21,7 +21,7 @@ crons = ["0 3 * * *"]
 DEFAULT_TTL = "30d"
 ALLOW_PERMANENT = "true"
 MAX_TTL = "365d"
-# PINNED_SLUGS = "hello"
+# PINNED_SLUGS = "docs"
 
 # Optional upload size limits (defaults shown below):
 # MAX_DEMO_BYTES = "20971520"      # 20 MiB total decoded size per demo

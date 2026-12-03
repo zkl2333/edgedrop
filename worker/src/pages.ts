@@ -1,4 +1,4 @@
-import { escapeHtml, SERVICE_NAME, SERVICE_VERSION } from "./utils";
+import { escapeHtml, SERVICE_NAME } from "./utils";
 
 function layout(title: string, body: string): string {
   return `<!doctype html>
@@ -143,20 +143,6 @@ function layout(title: string, body: string): string {
   </main>
 </body>
 </html>`;
-}
-
-export function renderLandingPage(): string {
-  return layout(
-    `${SERVICE_NAME} · Static Demo Hosting`,
-    `<span class="badge">${SERVICE_NAME}</span>
-    <h1>Static Demo &amp; Prototype Host</h1>
-    <p>轻量级静态 Demo 托管服务。请通过分享链接访问具体页面（目录列表不对外公开）。</p>
-    <p>A lightweight static prototype host powered by Cloudflare Workers &amp; R2. Open a direct demo URL to view.</p>
-    <div class="meta">
-      <span>Service: <code>${SERVICE_NAME}</code></span>
-      <span>v${SERVICE_VERSION}</span>
-    </div>`,
-  );
 }
 
 export function renderNotFoundPage(detail?: string): string {

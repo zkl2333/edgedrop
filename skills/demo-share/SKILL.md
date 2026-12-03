@@ -52,11 +52,13 @@ demo-share delete my-proto
 demo-share ./demo.html --slug my-proto --json
 ```
 
-## Server TTL Policy
+## Native Guide & Live Instance Policy
 
+- **Native endpoints**: Every deployed instance serves a human & AI guide at `GET <instance-url>/` (never enumerates published demos) and a compact, machine-readable Markdown guide at `GET <instance-url>/llms.txt` (also returned on `GET /` when `Accept: text/markdown` or `text/plain` is preferred). To onboard any other AI agent, simply point it to `<instance-url>/llms.txt`.
+- **Reserved slugs**: `api`, `mcp`, `health`, `llms.txt`, `robots.txt`, `favicon.ico`.
 - **Do not assume omitting `--ttl` creates a permanent link.** New demos without `--ttl` automatically receive the server's `DEFAULT_TTL` (default `30d`).
 - Whether `--ttl never` is allowed and the upper bound for `--ttl` are enforced server-side via `DEFAULT_TTL`, `ALLOW_PERMANENT`, `MAX_TTL`, and `PINNED_SLUGS` (disallowed requests return HTTP `400` before writing to R2).
-- To inspect an instance's live limits and TTL policy before publishing, query `GET <instance-url>/health` and read `ttlPolicy` (`{ defaultTtl, maxTtl, allowPermanent, pinnedSlugsCount }`).
+- To inspect an instance's live limits and TTL policy before publishing, read `GET <instance-url>/llms.txt` or query `GET <instance-url>/health` (`ttlPolicy`: `{ defaultTtl, maxTtl, allowPermanent, pinnedSlugsCount }`).
 
 ## Configuration & Security
 

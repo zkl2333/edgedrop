@@ -1,7 +1,7 @@
 import type { Env, TtlPolicy, TtlPolicySummary, UploadLimits } from "./types";
 
 export const SERVICE_NAME = "demo-share";
-export const SERVICE_VERSION = "0.3.0";
+export const SERVICE_VERSION = "0.4.0";
 
 export const DEFAULT_MAX_DEMO_BYTES = 20 * 1024 * 1024; // 20 MiB
 export const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MiB
@@ -31,7 +31,14 @@ export function getUploadLimits(env: Env): UploadLimits {
   };
 }
 
-const RESERVED_SLUGS = new Set(["api", "mcp", "health", "robots.txt", "favicon.ico"]);
+const RESERVED_SLUGS = new Set([
+  "api",
+  "mcp",
+  "health",
+  "llms.txt",
+  "robots.txt",
+  "favicon.ico",
+]);
 const SLUG_REGEX = /^[a-z0-9][a-z0-9-]{1,62}$/;
 const SLUG_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
@@ -383,4 +390,66 @@ export function htmlResponse(html: string, status = 200, extraHeaders?: Record<s
       ...extraHeaders,
     },
   });
+}
+
+export function markdownResponse(
+  markdown: string,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+): Response {
+  return new Response(markdown, {
+    status,
+    headers: {
+      "Content-Type": "text/markdown; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      "Cache-Control": "public, max-age=60",
+      ...extraHeaders,
+    },
+  });
+}
+
+export function formatBytes(bytes: number): string {
+  const mib = 1024 * 1024;
+  const kib = 1024;
+  if (bytes >= mib) {
+    const val = bytes / mib;
+    return `${Number.isInteger(val) ? val : val.toFixed(1)} MiB`;
+  }
+  if (bytes >= kib) {
+    const val = bytes / kib;
+    return `${Number.isInteger(val) ? val : val.toFixed(1)} KiB`;
+  }
+  return `${bytes} B`;
+}
+
+export function prefersMarkdown(acceptHeader: string | null): boolean {
+  if (!acceptHeader) return false;
+  let htmlQ = 0;
+  let mdOrPlainQ = 0;
+
+  for (const rawPart of acceptHeader.split(",")) {
+    const part = rawPart.trim().toLowerCase();
+    if (!part) continue;
+    const segments = part.split(";");
+    const mediaType = segments[0].trim();
+    let q = 1;
+    for (let i = 1; i < segments.length; i++) {
+      const param = segments[i].trim();
+      if (param.startsWith("q=")) {
+        const parsed = Number.parseFloat(param.slice(2));
+        if (Number.isFinite(parsed)) {
+          q = Math.max(0, Math.min(1, parsed));
+        }
+      }
+    }
+    if (q <= 0) continue;
+    if (mediaType === "text/html" || mediaType === "application/xhtml+xml") {
+      if (q > htmlQ) htmlQ = q;
+    } else if (mediaType === "text/markdown" || mediaType === "text/plain") {
+      if (q > mdOrPlainQ) mdOrPlainQ = q;
+    }
+  }
+
+  return mdOrPlainQ > 0 && mdOrPlainQ > htmlQ;
 }

@@ -5,11 +5,12 @@ import {
   verifyPassword,
   verifyUnlockCookie,
 } from "./crypto";
+import { renderHomePage } from "./homePage";
+import { renderLlmsTxt } from "./llms";
 import { handleMcpRequest } from "./mcp";
 import {
   renderBadRequestPage,
   renderExpiredPage,
-  renderLandingPage,
   renderNotFoundPage,
   renderUnlockPage,
 } from "./pages";
@@ -32,7 +33,9 @@ import {
   hasRawPathTraversal,
   htmlResponse,
   jsonResponse,
+  markdownResponse,
   parseCookies,
+  prefersMarkdown,
   sanitizeRelativePath,
   SERVICE_NAME,
   SERVICE_VERSION,
@@ -316,8 +319,30 @@ export default {
       });
     }
 
+    if (pathname === "/llms.txt" && (request.method === "GET" || request.method === "HEAD")) {
+      const limits = getUploadLimits(env);
+      const ttlPolicy = getTtlPolicySummary(getTtlPolicy(env));
+      const md = renderLlmsTxt(origin, limits, ttlPolicy);
+      const res = markdownResponse(md, 200);
+      if (request.method === "HEAD") {
+        return new Response(null, { status: res.status, headers: res.headers });
+      }
+      return res;
+    }
+
     if (pathname === "/" && (request.method === "GET" || request.method === "HEAD")) {
-      return htmlResponse(renderLandingPage(), 200, { "Cache-Control": "public, max-age=60" });
+      const limits = getUploadLimits(env);
+      const ttlPolicy = getTtlPolicySummary(getTtlPolicy(env));
+      const res = prefersMarkdown(request.headers.get("Accept"))
+        ? markdownResponse(renderLlmsTxt(origin, limits, ttlPolicy), 200, { Vary: "Accept" })
+        : htmlResponse(renderHomePage(origin, limits, ttlPolicy), 200, {
+            "Cache-Control": "public, max-age=60",
+            Vary: "Accept",
+          });
+      if (request.method === "HEAD") {
+        return new Response(null, { status: res.status, headers: res.headers });
+      }
+      return res;
     }
 
     if (pathname === "/robots.txt" && request.method === "GET") {

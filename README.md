@@ -24,6 +24,7 @@ Publish a single HTML prototype or a multi-file frontend build to a clean HTTPS 
 | Per-demo password gate (`--password`) | **Yes (salted SHA-256 + HMAC cookie)** | Paid tier | No |
 | Built-in Remote MCP (`/mcp`) | **Yes (Streamable HTTP)** | No | No |
 | Agent Skill (`npx skills add`) | **Yes** | No | No |
+| Built-in `/` guide + `/llms.txt` | **Yes (human UI + AI Markdown + `Accept` negotiation)** | No | No |
 | Slow CDN pre-flight warnings | **Yes** | No | No |
 | Monthly hosting cost | **$0 on Cloudflare Free Tier** | Free / Paid | Free |
 
@@ -47,13 +48,15 @@ flowchart LR
 demo-share/
 ├── worker/                     # Cloudflare Worker (TypeScript, zero runtime deps)
 │   ├── src/
-│   │   ├── index.ts            # Router: Edge Cache, public serving, password unlock, /api/*, /mcp, Cron
+│   │   ├── index.ts            # Router: /, /llms.txt, Edge Cache, public serving, unlock, /api/*, /mcp, Cron
+│   │   ├── homePage.ts         # Native human & AI guide at GET / (zero external CDN, live policy & limits)
+│   │   ├── llms.ts             # Native GET /llms.txt Markdown guide for AI agents (dynamic origin/limits/TTL)
 │   │   ├── cache.ts            # Cloudflare caches.default canonical keys & active purge
 │   │   ├── storage.ts          # R2 read/write, size limits, stale-file & expired demo cleanup
 │   │   ├── mcp.ts              # Streamable HTTP JSON-RPC 2.0 MCP server
 │   │   ├── crypto.ts           # Constant-time auth, salted SHA-256, HMAC-SHA256 cookies
-│   │   ├── pages.ts            # Built-in landing / 404 / 410 / unlock pages (zero external CDN)
-│   │   ├── utils.ts            # MIME detection, path traversal guard, TTL parser, slow CDN scan
+│   │   ├── pages.ts            # Built-in 400 / 404 / 410 / unlock pages (zero external CDN)
+│   │   ├── utils.ts            # MIME detection, content negotiation, path guard, TTL parser, slow CDN scan
 │   │   └── types.ts            # Shared TypeScript interfaces
 │   ├── wrangler.example.toml   # Clean Wrangler config template (wrangler.toml is gitignored)
 │   ├── package.json
@@ -66,7 +69,7 @@ demo-share/
 │   └── demo-share/
 │       └── SKILL.md            # Standard Agent Skill definition
 ├── examples/
-│   └── hello.html              # Zero-CDN interactive sample page
+│   └── hello.html              # Lightweight zero-CDN interactive sample demo (~4.5 KB)
 ├── package.json
 └── LICENSE
 ```
@@ -102,7 +105,14 @@ npm run setup
 > node scripts/setup.mjs --dry-run
 > ```
 
-### Publish Your First Demo
+### Explore Native `/` & `/llms.txt`, Then Publish Your First Demo
+
+Once deployed, your root URL `https://demo.example.com/` immediately serves a **native Human & AI Guide** (never listing published demos) with live instance limits, TTL policy, and a one-click **"Copy for AI"** button that copies a short link prompt pointing any AI to `https://demo.example.com/llms.txt`.
+
+- **Browser / humans**: Visit `https://demo.example.com/`
+- **AI agents**: Fetch `https://demo.example.com/llms.txt` directly (or `GET /` with `Accept: text/markdown`)
+
+Test publishing the minimal interactive sample:
 
 ```bash
 demo-share ./examples/hello.html --slug hello --title "Hello demo-share"
@@ -213,7 +223,9 @@ All `/api/*` routes require `Authorization: Bearer <YOUR_API_TOKEN>`.
 
 | Endpoint | Method | Purpose |
 | --- | --- | --- |
-| `/health` | `GET` | Public health check (`{ ok, service, version, limits, ttlPolicy }`) |
+| `/` | `GET` / `HEAD` | Native Human & AI Guide HTML (returns `/llms.txt` Markdown when `Accept` prefers `text/markdown` or `text/plain`; never lists demos) |
+| `/llms.txt` | `GET` / `HEAD` | Compact AI Agent Markdown guide with live instance origin, upload limits, and TTL policy |
+| `/health` | `GET` / `HEAD` | Public health check (`{ ok, service, version, limits, ttlPolicy }`) |
 | `/api/publish` | `POST` | Publish or update a demo (`files`, optional `slug`, `title`, `entry`, `ttl`, `password`, `clearPassword`) |
 | `/api/demos` | `GET` | List all demos with metadata, size, expiration, and lock status |
 | `/api/demos/:slug` | `DELETE` | Delete a demo and remove all R2 objects under `demos/<slug>/` |
@@ -237,7 +249,7 @@ Configure lifecycle defaults and guardrails under `[vars]` in `worker/wrangler.t
 | Preset | `DEFAULT_TTL` | `ALLOW_PERMANENT` | `MAX_TTL` | `PINNED_SLUGS` | Best For |
 | --- | --- | --- | --- | --- | --- |
 | **Personal / Open-Source Default** | `"30d"` | `"true"` | `"365d"` | _(optional)_ | Single-owner self-hosted instances where occasional permanent demos are convenient |
-| **Public / Strict Auto-Expiry** | `"30d"` | `"false"` | `"365d"` | `"hello"` | Shared or public-facing instances that prevent unbounded R2 accumulation while keeping pinned guide pages permanent |
+| **Public / Strict Auto-Expiry** | `"30d"` | `"false"` | `"365d"` | _(optional)_ | Shared or public-facing instances that prevent unbounded R2 accumulation (root `/` and `/llms.txt` are Worker-native and need no R2 slot) |
 
 **Behavior when `--ttl` is omitted**:
 - New demos receive `DEFAULT_TTL` (or `null` if `DEFAULT_TTL = "never"` and `ALLOW_PERMANENT = "true"`).
@@ -250,7 +262,7 @@ Configure lifecycle defaults and guardrails under `[vars]` in `worker/wrangler.t
 {
   "ok": true,
   "service": "demo-share",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "limits": {
     "maxDemoBytes": 20971520,
     "maxFileBytes": 10485760,

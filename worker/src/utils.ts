@@ -1,12 +1,18 @@
-import type { Env, UploadLimits } from "./types";
+import type { Env, TtlPolicy, TtlPolicySummary, UploadLimits } from "./types";
 
 export const SERVICE_NAME = "demo-share";
-export const SERVICE_VERSION = "0.2.0";
+export const SERVICE_VERSION = "0.3.0";
 
 export const DEFAULT_MAX_DEMO_BYTES = 20 * 1024 * 1024; // 20 MiB
 export const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MiB
 export const DEFAULT_MAX_FILES = 500;
 export const DEFAULT_MAX_REQUEST_BYTES = 30 * 1024 * 1024; // 30 MiB
+
+export const DEFAULT_TTL_VALUE = "30d";
+export const DEFAULT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const DEFAULT_MAX_TTL_VALUE = "365d";
+export const DEFAULT_MAX_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+const HARD_MAX_TTL_MS = 3650 * 24 * 60 * 60 * 1000; // 10 years absolute safety cap
 
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
   if (raw === undefined || raw === null) return fallback;
@@ -62,16 +68,18 @@ export function generateSlug(length = 8): string {
   return `demo${Date.now().toString(36)}`;
 }
 
-export function parseTtl(
-  ttl: string | null | undefined,
-  nowMs = Date.now(),
-): { ok: true; expiresAt: string | null } | { ok: false; error: string } {
+export type ParsedTtlValue =
+  | { ok: true; permanent: true; durationMs: null }
+  | { ok: true; permanent: false; durationMs: number; canonical: string }
+  | { ok: false; error: string };
+
+export function parseTtlValue(ttl: string | null | undefined): ParsedTtlValue {
   if (ttl === undefined || ttl === null) {
-    return { ok: true, expiresAt: null };
+    return { ok: true, permanent: true, durationMs: null };
   }
   const trimmed = String(ttl).trim().toLowerCase();
   if (trimmed === "" || trimmed === "never" || trimmed === "none") {
-    return { ok: true, expiresAt: null };
+    return { ok: true, permanent: true, durationMs: null };
   }
   const match = /^(\d+)\s*(s|m|h|d)$/.exec(trimmed);
   if (!match) {
@@ -92,11 +100,101 @@ export function parseTtl(
     d: 24 * 60 * 60 * 1000,
   };
   const durationMs = amount * unitMs[unit];
-  const maxDurationMs = 3650 * 24 * 60 * 60 * 1000;
-  if (durationMs > maxDurationMs) {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) {
     return { ok: false, error: `Invalid ttl "${ttl}": exceeds maximum allowed duration` };
   }
-  return { ok: true, expiresAt: new Date(nowMs + durationMs).toISOString() };
+  return { ok: true, permanent: false, durationMs, canonical: `${amount}${unit}` };
+}
+
+export function parseTtl(
+  ttl: string | null | undefined,
+  nowMs = Date.now(),
+): { ok: true; expiresAt: string | null } | { ok: false; error: string } {
+  const parsed = parseTtlValue(ttl);
+  if (!parsed.ok) return parsed;
+  if (parsed.permanent) {
+    return { ok: true, expiresAt: null };
+  }
+  if (parsed.durationMs > HARD_MAX_TTL_MS) {
+    return { ok: false, error: `Invalid ttl "${ttl}": exceeds maximum allowed duration` };
+  }
+  return { ok: true, expiresAt: new Date(nowMs + parsed.durationMs).toISOString() };
+}
+
+function parseAllowPermanent(raw: string | undefined): boolean {
+  if (raw === undefined || raw === null) return true;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === "false" || trimmed === "0" || trimmed === "no" || trimmed === "off") {
+    return false;
+  }
+  return true;
+}
+
+export function getTtlPolicy(env: Env): TtlPolicy {
+  const allowPermanent = parseAllowPermanent(env.ALLOW_PERMANENT);
+
+  let maxTtl = DEFAULT_MAX_TTL_VALUE;
+  let maxTtlMs = DEFAULT_MAX_TTL_MS;
+  if (typeof env.MAX_TTL === "string" && env.MAX_TTL.trim() !== "") {
+    const parsedMax = parseTtlValue(env.MAX_TTL);
+    if (parsedMax.ok && !parsedMax.permanent && parsedMax.durationMs <= HARD_MAX_TTL_MS) {
+      maxTtl = parsedMax.canonical;
+      maxTtlMs = parsedMax.durationMs;
+    }
+  }
+
+  let defaultTtl = DEFAULT_TTL_VALUE;
+  let defaultTtlMs: number | null = DEFAULT_TTL_MS;
+  if (typeof env.DEFAULT_TTL === "string" && env.DEFAULT_TTL.trim() !== "") {
+    const parsedDefault = parseTtlValue(env.DEFAULT_TTL);
+    if (parsedDefault.ok) {
+      if (parsedDefault.permanent) {
+        if (allowPermanent) {
+          defaultTtl = "never";
+          defaultTtlMs = null;
+        }
+        // If !allowPermanent and DEFAULT_TTL was misconfigured to never/none,
+        // safely fall back to 30d (then clamped to maxTtlMs below).
+      } else if (parsedDefault.durationMs <= HARD_MAX_TTL_MS) {
+        defaultTtl = parsedDefault.canonical;
+        defaultTtlMs = parsedDefault.durationMs;
+      }
+    }
+  }
+
+  if (defaultTtlMs !== null && defaultTtlMs > maxTtlMs) {
+    defaultTtl = maxTtl;
+    defaultTtlMs = maxTtlMs;
+  }
+
+  const pinnedSlugs = new Set<string>();
+  if (typeof env.PINNED_SLUGS === "string" && env.PINNED_SLUGS.trim() !== "") {
+    for (const raw of env.PINNED_SLUGS.split(",")) {
+      const candidate = raw.trim().toLowerCase();
+      if (candidate && validateSlug(candidate) === null) {
+        pinnedSlugs.add(candidate);
+      }
+    }
+  }
+
+  return {
+    defaultTtl,
+    defaultTtlMs,
+    maxTtl,
+    maxTtlMs,
+    allowPermanent,
+    pinnedSlugs,
+    pinnedSlugsCount: pinnedSlugs.size,
+  };
+}
+
+export function getTtlPolicySummary(policy: TtlPolicy): TtlPolicySummary {
+  return {
+    defaultTtl: policy.defaultTtl,
+    maxTtl: policy.maxTtl,
+    allowPermanent: policy.allowPermanent,
+    pinnedSlugsCount: policy.pinnedSlugs.size,
+  };
 }
 
 export function hasRawPathTraversal(rawUrl: string): boolean {

@@ -5,6 +5,10 @@ export interface Env {
   MAX_FILE_BYTES?: string;
   MAX_FILES?: string;
   MAX_REQUEST_BYTES?: string;
+  DEFAULT_TTL?: string;
+  ALLOW_PERMANENT?: string;
+  MAX_TTL?: string;
+  PINNED_SLUGS?: string;
 }
 
 export interface UploadLimits {
@@ -12,6 +16,19 @@ export interface UploadLimits {
   maxFileBytes: number;
   maxFiles: number;
   maxRequestBytes: number;
+}
+
+export interface TtlPolicySummary {
+  defaultTtl: string;
+  maxTtl: string;
+  allowPermanent: boolean;
+  pinnedSlugsCount: number;
+}
+
+export interface TtlPolicy extends TtlPolicySummary {
+  defaultTtlMs: number | null;
+  maxTtlMs: number;
+  pinnedSlugs: Set<string>;
 }
 
 export interface CleanupResult {

@@ -124,7 +124,7 @@ demo-share ./prototype.html --slug my-proto --title "交互原型 v2"
 # 发布整个静态目录（自动跳过 .git / node_modules / .DS_Store，二进制文件自动 base64 上传）
 demo-share ./dist --slug dashboard-poc --entry index.html
 
-# 设置自动过期时间（支持 s / m / h / d / never，过期后自动返回 HTTP 410 Gone）
+# 设置自动过期时间（支持 s / m / h / d / never；未传时套用服务端 DEFAULT_TTL，默认 30d；过期后返回 HTTP 410 Gone）
 demo-share ./preview.html --slug sprint-review --ttl 7d
 
 # 设置 / 清除访问密码
@@ -223,6 +223,55 @@ Skill 源码位于 [`skills/demo-share/SKILL.md`](./skills/demo-share/SKILL.md)�
 
 ---
 
+## TTL 生命周期策略配置
+
+在 `worker/wrangler.toml` 的 `[vars]` 中可配置全局默认过期时间、是否允许永久留存、最大 TTL 上限与白名单永久 slug：
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `DEFAULT_TTL` | `"30d"` | 新建 Demo（或更新已过期 Demo）未传 `--ttl` 时自动套用的过期时长，支持 `<int>(s\|m\|h\|d)` 或 `"never"`（需允许永久）；若超过 `MAX_TTL` 会自动截断到 `MAX_TTL`。 |
+| `ALLOW_PERMANENT` | `"true"` | 设为 `"false"`（或 `"0"` / `"no"` / `"off"`）后，非白名单 slug 显式传 `--ttl never` 会在写 R2 前直接返回 HTTP `400` 拒绝。 |
+| `MAX_TTL` | `"365d"` | 显式传入 `--ttl` 的最大时长上限，超过上限会在写 R2 前直接返回 HTTP `400` 拒绝。 |
+| `PINNED_SLUGS` | `""` | 逗号分隔的小写 slug 白名单（如 `"hello,docs"`），即使 `ALLOW_PERMANENT = "false"` 也允许这些 slug 永久留存。 |
+
+### 私用默认 vs. 公域/严格自毁配置对比
+
+| 场景方案 | `DEFAULT_TTL` | `ALLOW_PERMANENT` | `MAX_TTL` | `PINNED_SLUGS` | 适用场景 |
+| --- | --- | --- | --- | --- | --- |
+| **个人私用（开源默认模板）** | `"30d"` | `"true"` | `"365d"` | _(可选)_ | 个人自建实例，默认 30 天自动清理，需要长期留存时可随时显式 `--ttl never` |
+| **公域 / 团队共享（防堆积）** | `"30d"` | `"false"` | `"365d"` | `"hello"` | 防止 R2 长期堆积无主旧页，只对白名单引导页开放永久留存 |
+
+**未传 `--ttl` 时的行为约定**：
+- 新建 Demo：自动套用 `DEFAULT_TTL`（仅当 `DEFAULT_TTL = "never"` 且允许永久时为 `null`）。
+- 原地更新已有 Demo：已有未过期的 `expiresAt` 会原样保留；原有 `expiresAt: null` 仅在允许永久或命中 `PINNED_SLUGS` 时继续保留，否则按 `DEFAULT_TTL` 重新计算过期时间，防止策略收紧后旧页永久滞留。
+
+**通过 `GET /health` 查询当前实例策略**：
+`GET /health` 会公开返回安全摘要 `ttlPolicy`：
+
+```json
+{
+  "ok": true,
+  "service": "demo-share",
+  "version": "0.3.0",
+  "limits": {
+    "maxDemoBytes": 20971520,
+    "maxFileBytes": 10485760,
+    "maxFiles": 500,
+    "maxRequestBytes": 31457280
+  },
+  "ttlPolicy": {
+    "defaultTtl": "30d",
+    "maxTtl": "365d",
+    "allowPermanent": true,
+    "pinnedSlugsCount": 0
+  }
+}
+```
+
+> 出于隐私安全考虑，`/health` 仅返回 `pinnedSlugsCount` 数量，**不会**枚举 `PINNED_SLUGS` 中的具体名称。
+
+---
+
 ## 安全设计
 
 - **默认不公开索引**：根路径 `/` 不暴露任何已发布列表，`/robots.txt` 默认返回 `Disallow: /`。
@@ -231,6 +280,7 @@ Skill 源码位于 [`skills/demo-share/SKILL.md`](./skills/demo-share/SKILL.md)�
 - **路径穿越防护**：原始 URL 与上传相对路径双重拦截 `..`、反斜杠、空字节及内部保留路径（`_meta.json`、`_unlock`）。
 - **边缘缓存（Edge Cache）**：公开非加密 Demo 的 `GET`/`HEAD` 请求自动走 Cloudflare `caches.default`（规范化 URL 忽略无关 query 防穿透，最长缓存 60s，响应头返回 `X-Demo-Cache: HIT | MISS | BYPASS`）。加密 Demo 与剩余不足 5 秒的 Demo 一律 `BYPASS` 不入缓存；原地更新、加密码或删除时同步主动失效对应缓存。
 - **上传大小硬上限（`413 Payload Too Large`）**：支持通过环境变量配置 `MAX_REQUEST_BYTES`（默认 30 MiB，在 `/api/publish` 与 `/mcp` 前置检查 `Content-Length`）、`MAX_DEMO_BYTES`（默认 20 MiB 单次解码总大小）、`MAX_FILE_BYTES`（默认 10 MiB 单文件大小）与 `MAX_FILES`（默认 500 文件），全部在写 R2 前拦截，`GET /health` 会同步返回当前 `limits` 配额。
+- **可配置 TTL 生命周期防线（`400 Bad Request`）**：支持 `DEFAULT_TTL`、`ALLOW_PERMANENT`、`MAX_TTL` 与 `PINNED_SLUGS`，所有策略校验均在写入 R2 前完成，被拦截的请求绝不产生脏对象。
 - **过期对象自动物理回收**：内置每日 Cron Trigger（`0 3 * * *` UTC）扫描并物理删除已过期的 `demos/<slug>/*` R2 对象；同时提供鉴权管理接口 `POST /api/cleanup` 支持按需手动立即回收。
 - **凭据隔离**：`worker/wrangler.toml` 默认被 `.gitignore` 忽略，本地配置强制 `0600` 权限。
 

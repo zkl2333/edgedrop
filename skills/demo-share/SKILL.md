@@ -34,7 +34,7 @@ demo-share ./demo.html --slug my-proto --title "My Prototype v2"
 # 3. Publish a multi-file directory (skips .git, node_modules, .DS_Store)
 demo-share ./dist --slug dashboard-poc --entry index.html
 
-# 4. Publish with TTL expiration (supports s, m, h, d, or never)
+# 4. Publish with TTL expiration (supports s, m, h, d, or never; omitted uses server DEFAULT_TTL, default 30d)
 demo-share ./preview.html --slug sprint-review --ttl 7d
 
 # 5. Publish with password protection (and clear it later if needed)
@@ -51,6 +51,12 @@ demo-share delete my-proto
 # Add --json to any command for machine-readable output
 demo-share ./demo.html --slug my-proto --json
 ```
+
+## Server TTL Policy
+
+- **Do not assume omitting `--ttl` creates a permanent link.** New demos without `--ttl` automatically receive the server's `DEFAULT_TTL` (default `30d`).
+- Whether `--ttl never` is allowed and the upper bound for `--ttl` are enforced server-side via `DEFAULT_TTL`, `ALLOW_PERMANENT`, `MAX_TTL`, and `PINNED_SLUGS` (disallowed requests return HTTP `400` before writing to R2).
+- To inspect an instance's live limits and TTL policy before publishing, query `GET <instance-url>/health` and read `ttlPolicy` (`{ defaultTtl, maxTtl, allowPermanent, pinnedSlugsCount }`).
 
 ## Configuration & Security
 

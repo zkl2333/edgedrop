@@ -37,7 +37,8 @@ const MCP_TOOLS = [
         title: { type: "string", description: "Optional human-readable title for the demo." },
         ttl: {
           type: "string",
-          description: "Optional expiration duration (e.g. 24h, 7d, 30d, never).",
+          description:
+            "Optional expiration duration (e.g. 24h, 7d, 30d, never). If omitted, new demos use the server's DEFAULT_TTL (default 30d); whether 'never' is permitted and the maximum TTL depend on server ALLOW_PERMANENT / MAX_TTL policy (query GET /health).",
         },
         password: { type: "string", description: "Optional password to protect access." },
         clearPassword: {
@@ -72,7 +73,11 @@ const MCP_TOOLS = [
         slug: { type: "string", description: "Optional URL slug (reuse to update in place)." },
         title: { type: "string", description: "Optional title for the demo." },
         entry: { type: "string", description: "Optional entry file path (defaults to index.html)." },
-        ttl: { type: "string", description: "Optional TTL (e.g. 24h, 7d, 30d, never)." },
+        ttl: {
+          type: "string",
+          description:
+            "Optional expiration duration (e.g. 24h, 7d, 30d, never). If omitted, new demos use the server's DEFAULT_TTL (default 30d); whether 'never' is permitted and the maximum TTL depend on server ALLOW_PERMANENT / MAX_TTL policy (query GET /health).",
+        },
         password: { type: "string", description: "Optional password protection." },
         clearPassword: { type: "boolean", description: "Set true to clear existing password protection." },
       },

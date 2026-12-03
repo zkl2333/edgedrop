@@ -25,6 +25,8 @@ import {
 } from "./storage";
 import type { Env, PublishRequest } from "./types";
 import {
+  getTtlPolicy,
+  getTtlPolicySummary,
   getUploadLimits,
   guessContentType,
   hasRawPathTraversal,
@@ -299,6 +301,7 @@ export default {
     // 1. Health & Landing & Static root utilities
     if (pathname === "/health" && (request.method === "GET" || request.method === "HEAD")) {
       const limits = getUploadLimits(env);
+      const ttlPolicy = getTtlPolicySummary(getTtlPolicy(env));
       return jsonResponse({
         ok: true,
         service: SERVICE_NAME,
@@ -309,6 +312,7 @@ export default {
           maxFiles: limits.maxFiles,
           maxRequestBytes: limits.maxRequestBytes,
         },
+        ttlPolicy,
       });
     }
 

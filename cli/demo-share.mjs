@@ -52,7 +52,7 @@ Publish Options:
   --slug <slug>          Custom URL slug (reuse existing slug to update in place)
   --title <title>        Human-readable title
   --entry <file>         Entry file path inside directory (default: index.html)
-  --ttl <duration>       Expiration time: e.g. 2s, 30m, 24h, 7d, 30d, never
+  --ttl <duration>       Expiration time (e.g. 2s, 30m, 24h, 7d, 30d, never; omitted uses server DEFAULT_TTL, default 30d; 'never' and max depend on ALLOW_PERMANENT / MAX_TTL)
   --password <pw>        Protect demo with a password
   --clear-password       Remove password protection when updating an existing slug
   --json                 Output raw JSON response

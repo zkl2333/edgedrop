@@ -12,9 +12,10 @@ import type {
 import {
   decodeBase64,
   generateSlug,
+  getTtlPolicy,
   getUploadLimits,
   guessContentType,
-  parseTtl,
+  parseTtlValue,
   sanitizeRelativePath,
   scanSlowCdns,
   validateSlug,
@@ -103,12 +104,37 @@ export async function publishDemo(env: Env, origin: string, body: PublishRequest
     slug = generateSlug(8);
   }
 
-  // Validate TTL upfront (compute final expiresAt after file uploads complete)
+  // Validate TTL against instance policy upfront BEFORE touching R2
+  // (compute final expiresAt after file uploads complete so short TTLs do not expire mid-upload)
+  const policy = getTtlPolicy(env);
+  const isPinned = policy.pinnedSlugs.has(slug);
   const hasExplicitTtl = Object.prototype.hasOwnProperty.call(body, "ttl") && body.ttl !== undefined;
+  let validatedExplicitTtl:
+    | { permanent: true; durationMs: null }
+    | { permanent: false; durationMs: number }
+    | null = null;
+
   if (hasExplicitTtl) {
-    const checkTtl = parseTtl(body.ttl, Date.now());
+    const checkTtl = parseTtlValue(body.ttl);
     if (!checkTtl.ok) {
-      throw new ValidationError(checkTtl.error);
+      throw new ValidationError(checkTtl.error, 400);
+    }
+    if (checkTtl.permanent) {
+      if (!policy.allowPermanent && !isPinned) {
+        throw new ValidationError(
+          `Permanent demos (--ttl never) are disabled on this instance. Specify a TTL up to ${policy.maxTtl}.`,
+          400,
+        );
+      }
+      validatedExplicitTtl = { permanent: true, durationMs: null };
+    } else {
+      if (checkTtl.durationMs > policy.maxTtlMs) {
+        throw new ValidationError(
+          `Requested ttl exceeds instance MAX_TTL (${policy.maxTtl}).`,
+          400,
+        );
+      }
+      validatedExplicitTtl = { permanent: false, durationMs: checkTtl.durationMs };
     }
   }
 
@@ -248,17 +274,26 @@ export async function publishDemo(env: Env, origin: string, body: PublishRequest
 
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
+  const defaultExpiresAt =
+    policy.defaultTtlMs === null ? null : new Date(nowMs + policy.defaultTtlMs).toISOString();
+
   let expiresAt: string | null;
-  if (hasExplicitTtl) {
-    const parsedTtl = parseTtl(body.ttl, nowMs);
-    if (!parsedTtl.ok) {
-      throw new ValidationError(parsedTtl.error);
+  if (validatedExplicitTtl) {
+    expiresAt = validatedExplicitTtl.permanent
+      ? null
+      : new Date(nowMs + validatedExplicitTtl.durationMs).toISOString();
+  } else if (existingMeta) {
+    if (existingMeta.expiresAt === null) {
+      expiresAt = policy.allowPermanent || isPinned ? null : defaultExpiresAt;
+    } else {
+      const existingExpiresMs = Date.parse(existingMeta.expiresAt);
+      expiresAt =
+        Number.isFinite(existingExpiresMs) && existingExpiresMs > nowMs
+          ? existingMeta.expiresAt
+          : defaultExpiresAt;
     }
-    expiresAt = parsedTtl.expiresAt;
-  } else if (existingMeta?.expiresAt && Date.parse(existingMeta.expiresAt) > nowMs) {
-    expiresAt = existingMeta.expiresAt;
   } else {
-    expiresAt = null;
+    expiresAt = defaultExpiresAt;
   }
 
   const fileMetas: DemoFileMeta[] = prepared.map((f) => ({

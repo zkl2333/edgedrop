@@ -124,7 +124,7 @@ demo-share ./prototype.html --slug my-proto --title "My Prototype v2"
 # Publish a multi-file static directory (skips .git, node_modules, .DS_Store; auto base64 for binaries)
 demo-share ./dist --slug dashboard-poc --entry index.html
 
-# Set automatic expiration (s / m / h / d / never; expired demos return HTTP 410 Gone)
+# Set automatic expiration (s / m / h / d / never; omitted uses server DEFAULT_TTL, default 30d)
 demo-share ./preview.html --slug sprint-review --ttl 7d
 
 # Add or clear password protection
@@ -213,11 +213,60 @@ All `/api/*` routes require `Authorization: Bearer <YOUR_API_TOKEN>`.
 
 | Endpoint | Method | Purpose |
 | --- | --- | --- |
-| `/health` | `GET` | Public health check (`{ ok, service, version, limits }`) |
+| `/health` | `GET` | Public health check (`{ ok, service, version, limits, ttlPolicy }`) |
 | `/api/publish` | `POST` | Publish or update a demo (`files`, optional `slug`, `title`, `entry`, `ttl`, `password`, `clearPassword`) |
 | `/api/demos` | `GET` | List all demos with metadata, size, expiration, and lock status |
 | `/api/demos/:slug` | `DELETE` | Delete a demo and remove all R2 objects under `demos/<slug>/` |
 | `/api/cleanup` | `POST` | Manually trigger physical deletion of all expired demos in R2 (`{ ok, scannedDemos, expiredSlugs, deletedObjects }`) |
+
+---
+
+## TTL Policy Configuration
+
+Configure lifecycle defaults and guardrails under `[vars]` in `worker/wrangler.toml`:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `DEFAULT_TTL` | `"30d"` | Default expiration applied when a new demo (or an expired demo on update) omits `--ttl`. Accepts `<int>(s\|m\|h\|d)` or `"never"` (when `ALLOW_PERMANENT = "true"`). Clamped to `MAX_TTL`. |
+| `ALLOW_PERMANENT` | `"true"` | Set `"false"` (or `"0"`, `"no"`, `"off"`) to block `--ttl never` with HTTP `400` before writing to R2 (except slugs listed in `PINNED_SLUGS`). |
+| `MAX_TTL` | `"365d"` | Upper bound for explicit `--ttl` durations. Any request exceeding `MAX_TTL` is rejected with HTTP `400` before writing to R2. |
+| `PINNED_SLUGS` | `""` | Comma-separated lowercase slug allowlist (e.g. `"hello,docs"`) permitted to use `--ttl never` even when `ALLOW_PERMANENT = "false"`. |
+
+### Private vs. Public / Shared Presets
+
+| Preset | `DEFAULT_TTL` | `ALLOW_PERMANENT` | `MAX_TTL` | `PINNED_SLUGS` | Best For |
+| --- | --- | --- | --- | --- | --- |
+| **Personal / Open-Source Default** | `"30d"` | `"true"` | `"365d"` | _(optional)_ | Single-owner self-hosted instances where occasional permanent demos are convenient |
+| **Public / Strict Auto-Expiry** | `"30d"` | `"false"` | `"365d"` | `"hello"` | Shared or public-facing instances that prevent unbounded R2 accumulation while keeping pinned guide pages permanent |
+
+**Behavior when `--ttl` is omitted**:
+- New demos receive `DEFAULT_TTL` (or `null` if `DEFAULT_TTL = "never"` and `ALLOW_PERMANENT = "true"`).
+- In-place updates preserve an unexpired `expiresAt`, or preserve `null` only if `ALLOW_PERMANENT = "true"` or the slug is in `PINNED_SLUGS`; otherwise `DEFAULT_TTL` is applied.
+
+**Runtime discovery (`GET /health`)**:
+`GET /health` returns a safe summary in `ttlPolicy`:
+
+```json
+{
+  "ok": true,
+  "service": "demo-share",
+  "version": "0.3.0",
+  "limits": {
+    "maxDemoBytes": 20971520,
+    "maxFileBytes": 10485760,
+    "maxFiles": 500,
+    "maxRequestBytes": 31457280
+  },
+  "ttlPolicy": {
+    "defaultTtl": "30d",
+    "maxTtl": "365d",
+    "allowPermanent": true,
+    "pinnedSlugsCount": 0
+  }
+}
+```
+
+> Specific slug names in `PINNED_SLUGS` are never enumerated on `/health` (only `pinnedSlugsCount` is exposed) so private allowlisted slugs are not leaked.
 
 ---
 
@@ -229,6 +278,7 @@ All `/api/*` routes require `Authorization: Bearer <YOUR_API_TOKEN>`.
 - **Path traversal protection**: Both raw URLs and uploaded relative file paths reject `..`, backslashes, NUL bytes, and reserved internal paths (`_meta.json`, `_unlock`).
 - **Edge Cache (`caches.default`)**: Public non-password demos (`GET`/`HEAD`) are cached at the Cloudflare edge for up to 60s using query-stripped canonical URLs (preventing query-string cache-busting) with `X-Demo-Cache: HIT | MISS | BYPASS`. Password-protected demos and demos expiring within 5 seconds always return `BYPASS` and are never cached; in-place updates, password additions, and deletions synchronously purge cached URLs.
 - **Hard upload size limits (`413 Payload Too Large`)**: Enforces configurable env vars `MAX_REQUEST_BYTES` (default 30 MiB, pre-checked via `Content-Length` on `/api/publish` and `/mcp`), `MAX_DEMO_BYTES` (default 20 MiB total decoded size), `MAX_FILE_BYTES` (default 10 MiB per file), and `MAX_FILES` (default 500) before writing anything to R2. Current limits are exposed on `GET /health`.
+- **Configurable TTL policy (`400 Bad Request`)**: Enforces `DEFAULT_TTL`, `ALLOW_PERMANENT`, `MAX_TTL`, and `PINNED_SLUGS` before writing any object to R2, preventing disallowed permanent uploads or oversized TTLs from leaving orphan files.
 - **Scheduled R2 garbage collection**: A daily Cron Trigger (`0 3 * * *` UTC) physically deletes expired demos and all their R2 objects (`demos/<slug>/*`), and `POST /api/cleanup` lets operators trigger immediate cleanup on demand.
 - **Local secret hygiene**: `worker/wrangler.toml` is gitignored, and `~/.config/demo-share/config.json` is written with `0600` permissions.
 

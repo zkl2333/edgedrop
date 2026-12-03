@@ -212,6 +212,39 @@
       flex-shrink: 0;
     }
 
+    .policy-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--muted);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      white-space: nowrap;
+    }
+
+    .policy-pill[data-state="online"] {
+      border-color: transparent;
+      background: var(--brand-soft);
+      color: var(--brand);
+    }
+
+    .ttl-policy-box {
+      margin-top: 10px;
+      padding: 9px 12px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    .ttl-policy-box[data-state="online"] {
+      border-color: transparent;
+      background: var(--brand-soft);
+      color: var(--brand);
+    }
+
     .nav-actions {
       display: flex;
       align-items: center;
@@ -725,6 +758,7 @@
           <span class="health-dot" aria-hidden="true"></span>
           <span id="healthText">Checking /health…</span>
         </button>
+        <span class="policy-pill" id="ttlPolicyTop" data-state="preview" title="当前实例 TTL 策略（通过 /health 实时探测）">TTL: 默认 30d（可配置）</span>
       </div>
 
       <div class="nav-actions">
@@ -946,11 +980,14 @@ demo-share delete my-proto</pre>
           <article class="card">
             <div class="card-title-row" style="margin-bottom:8px;">
               <span class="badge">--ttl &lt;duration&gt;</span>
-              <h3>到期自动 410 自毁</h3>
+              <h3>默认定时 + 到期自动 410 自毁</h3>
             </div>
             <p>
-              支持秒/分/时/天或永不过期（如 <code>30m</code>、<code>24h</code>、<code>7d</code>、<code>never</code>）。到达时间后访客打开自动收到 <code>HTTP 410 Gone</code> 过期页，适合临时方案评审与限时预览。
+              支持秒/分/时/天或永不过期（如 <code>30m</code>、<code>24h</code>、<code>7d</code>、<code>30d</code>、<code>never</code>）。未传 <code>--ttl</code> 时自动套用服务端 <code>DEFAULT_TTL</code>（默认 <code>30d</code>），是否允许 <code>never</code> 与最长上限由服务端 <code>ALLOW_PERMANENT</code> / <code>MAX_TTL</code> / <code>PINNED_SLUGS</code> 策略控制；到期后访客收到 <code>HTTP 410 Gone</code>，并由每日 Cron 回收 R2 对象。
             </p>
+            <div class="callout ttl-policy-box" id="ttlPolicyCard" data-state="preview">
+              默认策略：未传 --ttl 时默认 30d 过期 · 支持通过 DEFAULT_TTL / ALLOW_PERMANENT / MAX_TTL / PINNED_SLUGS 配置（在线访问时自动探测 /health）。
+            </div>
           </article>
 
           <article class="card">
@@ -1077,7 +1114,7 @@ Publish options:
 - `--slug &lt;slug&gt;` — Custom URL slug (`^[a-z0-9][a-z0-9-]{1,62}$`; reserved: `api`, `mcp`, `health`, `robots.txt`, `favicon.ico`). Reusing an existing slug updates in place, removes stale old files, and preserves `createdAt` + existing password unless changed.
 - `--title &lt;title&gt;` — Human-readable demo title.
 - `--entry &lt;file&gt;` — Entry file path inside a directory (default: `index.html`). For single-file uploads, any non-`index.html` `.html`/`.htm` file is automatically mapped to `index.html` unless `--entry` is set.
-- `--ttl &lt;duration&gt;` — Expiration duration: `&lt;int&gt;(s|m|h|d)` (e.g. `30m`, `24h`, `7d`, `30d`) or `never` / `none`.
+- `--ttl &lt;duration&gt;` — Expiration duration: `&lt;int&gt;(s|m|h|d)` (e.g. `30m`, `24h`, `7d`, `30d`) or `never` / `none`. When omitted on a new demo, the server applies `DEFAULT_TTL` (default `30d`). Whether `never` is allowed and the maximum TTL depend on server `ALLOW_PERMANENT`, `MAX_TTL`, and `PINNED_SLUGS` (query `GET /health`).
 - `--password &lt;pw&gt;` — Protect demo with a password gate.
 - `--clear-password` — Remove password protection when updating an existing slug.
 - `--json` — Machine-readable JSON output.
@@ -1097,7 +1134,7 @@ Configuration lookup priority:
 All `/api/*` endpoints require `Authorization: Bearer &lt;API_TOKEN&gt;` (constant-time SHA-256 comparison).
 
 - `GET /health` (public)
-  Returns `{ "ok": true, "service": "demo-share", "version": "0.1.0" }`.
+  Returns `{ "ok": true, "service": "demo-share", "version": "0.3.0", "limits": { "maxDemoBytes": 20971520, "maxFileBytes": 10485760, "maxFiles": 500, "maxRequestBytes": 31457280 }, "ttlPolicy": { "defaultTtl": "30d", "maxTtl": "365d", "allowPermanent": true, "pinnedSlugsCount": 0 } }`. Check `ttlPolicy` before assuming `--ttl never` is enabled or omitting `--ttl` creates a permanent link (`pinnedSlugsCount` only reports the count, never specific slug names).
 - `POST /api/publish`
   Body JSON:
   ```json
@@ -1124,6 +1161,8 @@ All `/api/*` endpoints require `Authorization: Bearer &lt;API_TOKEN&gt;` (consta
   Returns `{ ok, count, demos: [{ slug, title, url, entry, fileCount, totalBytes, createdAt, updatedAt, expiresAt, expired, protected }] }`.
 - `DELETE /api/demos/:slug`
   Deletes metadata and all R2 objects under `demos/&lt;slug&gt;/`. Returns `{ ok, slug, deletedObjects }`.
+- `POST /api/cleanup`
+  Manually triggers physical R2 deletion for all expired demos. Returns `{ ok, scannedDemos, expiredSlugs, deletedObjects }`.
 
 ## 5. Remote MCP (`POST /mcp`)
 
@@ -1154,7 +1193,13 @@ Exposed tools:
 ## 6. Access Controls &amp; Security
 
 - Password gate (`--password`): Stored as salted SHA-256 (`sha256:&lt;salt&gt;:&lt;digest&gt;`). Unauthenticated visits to `/:slug/*` return `401` unlock page. Visitors unlock via `POST /:slug/_unlock` (form data or JSON `{ "password": "...", "next": "/&lt;slug&gt;/..." }`), which sets an HMAC-SHA256 signed cookie (`demo_auth_&lt;slug&gt;; HttpOnly; Secure; SameSite=Lax; Path=/&lt;slug&gt;/`) bound to both slug and current password hash.
-- TTL expiration (`--ttl`): Accepts `s | m | h | d | never | none`. Once expired, `GET /:slug/*` and `POST /:slug/_unlock` return `410 Gone`.
+- TTL expiration &amp; Server TTL Policy (`wrangler.toml [vars]`):
+  - `DEFAULT_TTL` (default `"30d"`): Applied when `--ttl` is omitted on a new demo (or an expired demo on update). Clamped to `MAX_TTL`.
+  - `ALLOW_PERMANENT` (default `"true"`): Set `"false"` (`"0"` / `"no"` / `"off"`) to reject `--ttl never` with HTTP `400` before writing to R2, except for slugs listed in `PINNED_SLUGS`.
+  - `MAX_TTL` (default `"365d"`): Upper bound for explicit `--ttl`; requests exceeding `MAX_TTL` are rejected with HTTP `400` before writing to R2.
+  - `PINNED_SLUGS` (default empty): Comma-separated lowercase slug allowlist permitted to stay permanent even when `ALLOW_PERMANENT = "false"`.
+  - Query `GET /health` → `ttlPolicy` (`defaultTtl`, `maxTtl`, `allowPermanent`, `pinnedSlugsCount`) to inspect an instance's live policy.
+  - Once expired, `GET /:slug/*` and `POST /:slug/_unlock` return `410 Gone`, and daily Cron (`0 3 * * *` UTC) or `POST /api/cleanup` physically removes expired R2 objects.
 - Privacy &amp; hardening: Root `/` never lists demos; `/robots.txt` returns `Disallow: /`; path traversal (`..`, `\`, NUL) and reserved paths (`_meta.json`, `_unlock`) are rejected.
 
 ## 7. Best Practices When Generating HTML Demos
@@ -1192,6 +1237,8 @@ Exposed tools:
       const aiDocStats = document.getElementById("aiDocStats");
       const healthPill = document.getElementById("healthPill");
       const healthText = document.getElementById("healthText");
+      const ttlPolicyTop = document.getElementById("ttlPolicyTop");
+      const ttlPolicyCard = document.getElementById("ttlPolicyCard");
       const hostedUrl = document.getElementById("hostedUrl");
       const codeMcp = document.getElementById("code-mcp");
       const toast = document.getElementById("toast");
@@ -1375,11 +1422,41 @@ Exposed tools:
         });
       }
 
+      function renderTtlPolicy(ttlPolicy) {
+        if (ttlPolicy && typeof ttlPolicy === "object") {
+          const defaultTtl = ttlPolicy.defaultTtl || "30d";
+          const maxTtl = ttlPolicy.maxTtl || "365d";
+          const allowText = ttlPolicy.allowPermanent === false ? "禁止永久" : "允许永久";
+          const pinnedCount = Number.isInteger(ttlPolicy.pinnedSlugsCount) ? ttlPolicy.pinnedSlugsCount : 0;
+          const summary = `默认 ${defaultTtl} · ${allowText} · 最长 ${maxTtl}`;
+          if (ttlPolicyTop) {
+            ttlPolicyTop.setAttribute("data-state", "online");
+            ttlPolicyTop.textContent = `TTL: ${summary}`;
+          }
+          if (ttlPolicyCard) {
+            ttlPolicyCard.setAttribute("data-state", "online");
+            const pinnedNote = pinnedCount > 0 ? ` · 白名单永久项 ${pinnedCount} 个` : "";
+            ttlPolicyCard.textContent = `当前实例策略：${summary}${pinnedNote}`;
+          }
+          return;
+        }
+        if (ttlPolicyTop) {
+          ttlPolicyTop.setAttribute("data-state", "preview");
+          ttlPolicyTop.textContent = "TTL: 默认 30d（可配置）";
+        }
+        if (ttlPolicyCard) {
+          ttlPolicyCard.setAttribute("data-state", "preview");
+          ttlPolicyCard.textContent =
+            "默认策略：未传 --ttl 时默认 30d 过期 · 支持通过 DEFAULT_TTL / ALLOW_PERMANENT / MAX_TTL / PINNED_SLUGS 配置（当前为离线预览）。";
+        }
+      }
+
       // Live /health probe
       async function checkHealth() {
         if (!isHttp) {
           healthPill.setAttribute("data-state", "preview");
           healthText.textContent = "Static Preview";
+          renderTtlPolicy(null);
           return;
         }
         healthPill.setAttribute("data-state", "checking");
@@ -1393,9 +1470,11 @@ Exposed tools:
           const ver = data && data.version ? ` · v${data.version}` : "";
           healthPill.setAttribute("data-state", "online");
           healthText.textContent = `Online · ${ms}ms${ver}`;
+          renderTtlPolicy(data && data.ttlPolicy ? data.ttlPolicy : null);
         } catch {
           healthPill.setAttribute("data-state", "preview");
           healthText.textContent = "Static Preview";
+          renderTtlPolicy(null);
         }
       }
 

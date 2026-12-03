@@ -1,0 +1,15 @@
+# Copy this file to worker/wrangler.toml (or run `npm run setup`)
+# worker/wrangler.toml is gitignored so your private domain stays out of Git.
+
+name = "demo-share"
+main = "src/index.ts"
+compatibility_date = "2026-03-01"
+
+# Replace demo.example.com with a subdomain on a zone managed by your Cloudflare account.
+routes = [
+  { pattern = "demo.example.com", custom_domain = true }
+]
+
+[[r2_buckets]]
+binding = "DEMOS"
+bucket_name = "demo-share"

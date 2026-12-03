@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>demo-share · Interactive Static Demo</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f7fb;
+      --surface: #ffffff;
+      --surface-2: #f0f2f8;
+      --fg: #111827;
+      --muted: #5b6475;
+      --border: #e3e7f0;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.1);
+      --ok: #16a34a;
+      --ok-soft: rgba(22, 163, 74, 0.12);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b0e14;
+        --surface: #131822;
+        --surface-2: #1a2130;
+        --fg: #f1f5f9;
+        --muted: #94a3b8;
+        --border: #252e40;
+        --accent: #60a5fa;
+        --accent-soft: rgba(96, 165, 250, 0.14);
+        --ok: #4ade80;
+        --ok-soft: rgba(74, 222, 128, 0.14);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap {
+      max-width: 880px;
+      margin: 0 auto;
+      padding: 40px 20px 64px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      background: var(--ok-soft);
+      color: var(--ok);
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+      box-shadow: 0 0 0 4px var(--ok-soft);
+    }
+    .hero {
+      position: relative;
+      overflow: hidden;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 28px;
+      margin-bottom: 20px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.05);
+    }
+    #waveCanvas {
+      width: 100%;
+      height: 140px;
+      display: block;
+      border-radius: 12px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      margin-top: 18px;
+      cursor: crosshair;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: clamp(24px, 4vw, 32px);
+      letter-spacing: -0.02em;
+    }
+    .lead {
+      margin: 0;
+      color: var(--muted);
+      font-size: 15px;
+      max-width: 66ch;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+    }
+    .card h2 {
+      margin: 0 0 6px;
+      font-size: 15px;
+      font-weight: 650;
+    }
+    .card p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    .tag {
+      display: inline-block;
+      margin-bottom: 10px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-top: 16px;
+    }
+    button {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--fg);
+      padding: 8px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform 0.12s ease, border-color 0.15s ease;
+    }
+    button:hover {
+      border-color: var(--accent);
+      transform: translateY(-1px);
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .status-box {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    pre {
+      margin: 12px 0 0;
+      padding: 14px 16px;
+      border-radius: 12px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+      line-height: 1.55;
+    }
+    footer {
+      margin-top: 24px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+      color: var(--muted);
+      font-size: 12.5px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="pill"><span class="dot"></span><span id="hostBadge">demo-share Online</span></div>
+      <div class="status-box" id="healthOut">正在检测 /health ...</div>
+    </header>
+
+    <section class="hero">
+      <h1>👋 Hello, demo-share!</h1>
+      <p class="lead">
+        你正在查看托管在 <strong>Cloudflare Workers + R2</strong> 上的静态 Demo 示例页。
+        本页 100% 零外部 CDN 依赖（纯内联样式与脚本），支持单文件或多文件目录、原地更新、TTL 自动过期、密码保护以及 Remote MCP 直接发布。
+      </p>
+      <div class="toolbar">
+        <button class="primary" id="pingBtn" type="button">实时测速 /health</button>
+        <button id="pulseBtn" type="button">触发波形脉冲</button>
+        <span class="status-box" id="canvasHint">在下方画布移动鼠标或点击试试</span>
+      </div>
+      <canvas id="waveCanvas" width="820" height="140" aria-label="Interactive wave canvas"></canvas>
+    </section>
+
+    <section class="grid">
+      <article class="card">
+        <span class="tag">CLI</span>
+        <h2>一键发布 &amp; 原地更新</h2>
+        <p>纯 Node.js 零依赖命令行，支持单文件 HTML 与多文件目录递归上传，复用 <code>--slug</code> 即可原地更新同一链接。</p>
+      </article>
+      <article class="card">
+        <span class="tag">Security</span>
+        <h2>密码门禁 &amp; TTL 过期</h2>
+        <p>支持加盐 SHA-256 密码校验 + HMAC-SHA256 签名 Cookie，以及秒/分/时/天级 <code>--ttl</code> 自动返回 410 Gone。</p>
+      </article>
+      <article class="card">
+        <span class="tag">Remote MCP</span>
+        <h2>Agent 原生直发</h2>
+        <p>内置标准 Streamable HTTP <code>/mcp</code> 端点，暴露 <code>publish_html</code>、<code>publish_files</code>、<code>list_demos</code>、<code>delete_demo</code>。</p>
+      </article>
+    </section>
+
+    <section class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <h2 style="margin:0;">常用命令速查</h2>
+        <button id="copyBtn" type="button">复制命令</button>
+      </div>
+      <pre id="cmdBlock">demo-share ./prototype.html --slug my-demo --title "交互原型"
+demo-share ./dist --slug dashboard-v1 --ttl 7d
+demo-share ./preview.html --slug private-demo --password "passphrase"
+demo-share check ./dist
+demo-share list</pre>
+    </section>
+
+    <footer>
+      <span>Hosted at <strong id="hostedUrl">/hello/</strong></span>
+      <span>Zero external CDN · Inline CSS &amp; JS</span>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      const healthOut = document.getElementById("healthOut");
+      const pingBtn = document.getElementById("pingBtn");
+      const copyBtn = document.getElementById("copyBtn");
+      const cmdBlock = document.getElementById("cmdBlock");
+      const hostBadge = document.getElementById("hostBadge");
+      const hostedUrl = document.getElementById("hostedUrl");
+
+      if (window.location.host) {
+        hostBadge.textContent = `${window.location.host} Online`;
+      }
+      hostedUrl.textContent =
+        window.location.origin && window.location.origin !== "null"
+          ? `${window.location.origin}${window.location.pathname}`
+          : window.location.pathname || "/hello/";
+
+      async function checkHealth() {
+        const t0 = performance.now();
+        try {
+          const res = await fetch("/health", { cache: "no-store" });
+          const ms = Math.round(performance.now() - t0);
+          const data = await res.json();
+          healthOut.textContent = `GET /health → ${res.status} (${ms} ms) · v${data.version}`;
+        } catch (err) {
+          healthOut.textContent = `GET /health failed: ${err.message}`;
+        }
+      }
+      pingBtn.addEventListener("click", checkHealth);
+      checkHealth();
+
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(cmdBlock.textContent);
+          copyBtn.textContent = "已复制 ✓";
+          setTimeout(() => (copyBtn.textContent = "复制命令"), 1400);
+        } catch {
+          copyBtn.textContent = "请手动选择复制";
+        }
+      });
+
+      // Interactive lightweight canvas wave
+      const canvas = document.getElementById("waveCanvas");
+      const ctx = canvas.getContext("2d");
+      let phase = 0;
+      let pointerX = 0.5;
+      let ampBoost = 0;
+
+      function resize() {
+        const rect = canvas.getBoundingClientRect();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.max(300, Math.round(rect.width * dpr));
+        canvas.height = Math.round(140 * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      resize();
+      window.addEventListener("resize", resize);
+
+      canvas.addEventListener("pointermove", (e) => {
+        const rect = canvas.getBoundingClientRect();
+        pointerX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      });
+      canvas.addEventListener("pointerdown", () => {
+        ampBoost = 18;
+      });
+      document.getElementById("pulseBtn").addEventListener("click", () => {
+        ampBoost = 22;
+      });
+
+      function draw() {
+        const w = canvas.getBoundingClientRect().width;
+        const h = 140;
+        ctx.clearRect(0, 0, w, h);
+
+        const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+        const colors = dark
+          ? ["rgba(96,165,250,0.85)", "rgba(74,222,128,0.55)", "rgba(167,139,250,0.45)"]
+          : ["rgba(37,99,235,0.8)", "rgba(22,163,74,0.5)", "rgba(124,58,237,0.38)"];
+
+        ampBoost *= 0.94;
+        phase += 0.035;
+
+        colors.forEach((stroke, idx) => {
+          ctx.beginPath();
+          const baseAmp = 14 + idx * 5 + ampBoost * (1 - idx * 0.2);
+          const freq = 0.014 + idx * 0.005 + pointerX * 0.01;
+          for (let x = 0; x <= w; x += 4) {
+            const env = Math.sin((x / w) * Math.PI);
+            const y =
+              h / 2 +
+              Math.sin(x * freq + phase * (1 + idx * 0.35) + idx * 1.4) * baseAmp * (0.45 + 0.55 * env);
+            if (x === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = stroke;
+          ctx.lineWidth = 2.2 - idx * 0.3;
+          ctx.stroke();
+        });
+
+        requestAnimationFrame(draw);
+      }
+      draw();
+    })();
+  </script>
+</body>
+</html>

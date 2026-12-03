@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+worker/node_modules/
+
+# Cloudflare Wrangler local state & private config
+.wrangler/
+worker/.wrangler/
+worker/wrangler.toml
+
+# Environment & secrets
+.env
+.env.*
+
+# Build & logs
+dist/
+*.log
+
+# OS files
+.DS_Store

@@ -1,0 +1,245 @@
+# demo-share
+
+[English](./README.md) | 简体中文
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Cloudflare Workers + R2](https://img.shields.io/badge/Cloudflare-Workers%20%2B%20R2-F38020?logo=cloudflare&logoColor=white)](https://developers.cloudflare.com/)
+[![MCP Ready](https://img.shields.io/badge/MCP-Streamable%20HTTP-6366F1)](https://modelcontextprotocol.io/)
+[![Zero-Dep CLI](https://img.shields.io/badge/CLI-Node.js%20%3E%3D20%20零依赖-339933?logo=node.js&logoColor=white)](#cli-命令速查)
+
+**基于 Cloudflare Workers + R2 的自托管 AI HTML 原型与静态成品发布服务，原生集成 Remote MCP、零依赖本地 CLI 与标准 Agent Skill。**
+
+一条命令或一次 Agent 工具调用，即可把单文件 HTML 原型、可视化报告或多文件前端产物发布为可分享的 HTTPS 链接——无需新建 Git 仓库、无需等待 CI 构建。
+
+---
+
+## 为什么选择 `demo-share`？
+
+| 能力 | `demo-share` | GitHub Pages / Vercel | 在线代码片段 / Gist |
+| --- | --- | --- | --- |
+| 一条命令 / AI 直接出链 | **支持（< 1 秒）** | 需建仓 + 构建部署 | 仅单文件 |
+| 多文件目录发布（`dist/`） | **支持（自动推断 MIME 与二进制编码）** | 支持 | 不支持 |
+| 原地更新同一链接（`--slug`） | **支持（自动清理已删除旧文件）** | 支持 | 通常会换新链接 |
+| 自动过期（`--ttl 7d` → `410 Gone`） | **支持** | 不支持 | 少见 |
+| 单页密码门禁（`--password`） | **支持（加盐 SHA-256 + HMAC Cookie）** | 付费套餐 | 不支持 |
+| 原生 Remote MCP（`/mcp`） | **支持（Streamable HTTP）** | 不支持 | 不支持 |
+| 标准 Agent Skill（`npx skills add`） | **支持** | 不支持 | 不支持 |
+| 海外慢 CDN 外链预检提醒 | **支持（本地 + 服务端双检查）** | 不支持 | 不支持 |
+| 托管成本 | **Cloudflare 免费额度 $0 起步** | 免费 / 付费 | 免费 |
+
+---
+
+## 架构概览
+
+```mermaid
+flowchart LR
+    Agent["AI Agent<br/>(Claude / Cursor / Antigravity)"] -->|Remote MCP /mcp| Worker
+    Agent -->|Agent Skill| CLI["零依赖 CLI<br/>(demo-share)"]
+    Dev["开发者"] --> CLI
+    CLI -->|REST API /api/*| Worker["Cloudflare Worker<br/>(鉴权 · 路由 · 密码门禁 · MCP)"]
+    Worker <--> R2[("Cloudflare R2<br/>demos/&lt;slug&gt;/_meta.json<br/>demos/&lt;slug&gt;/files/*")]
+    Viewer["访问者浏览器"] -->|HTTPS GET /:slug/| Worker
+```
+
+### 目录结构
+
+```text
+demo-share/
+├── worker/                     # Cloudflare Worker（TypeScript，零运行时依赖）
+│   ├── src/
+│   │   ├── index.ts            # 路由分发：公开访问、密码解锁、/api/* 管理接口、/mcp
+│   │   ├── storage.ts          # R2 读写、原地更新旧文件清理、列表与删除
+│   │   ├── mcp.ts              # Streamable HTTP JSON-RPC 2.0 MCP 服务
+│   │   ├── crypto.ts           # 恒定时间鉴权、加盐 SHA-256、HMAC-SHA256 Cookie 签名
+│   │   ├── pages.ts            # 内置首页 / 404 / 410 / 密码输入页（无外链纯内联）
+│   │   ├── utils.ts            # MIME 推断、路径穿越防护、TTL 解析、慢 CDN 扫描
+│   │   └── types.ts            # 类型定义
+│   ├── wrangler.example.toml   # Wrangler 配置模板（真实 wrangler.toml 已加入 .gitignore）
+│   ├── package.json
+│   └── tsconfig.json
+├── cli/
+│   └── demo-share.mjs          # 纯 Node.js >= 20 ESM 零依赖 CLI
+├── scripts/
+│   └── setup.mjs               # 一键交互式部署脚本（支持 --dry-run）
+├── skills/
+│   └── demo-share/
+│       └── SKILL.md            # 标准 Agent Skill 定义
+├── examples/
+│   └── hello.html              # 零外链交互示例页
+├── package.json
+└── LICENSE
+```
+
+---
+
+## 3 分钟一键部署
+
+### 前置条件
+
+- **Node.js >= 20**
+- 一个已开通 R2 且托管了自定义域名的 **Cloudflare 账号**
+- 本地已登录 Wrangler（`cd worker && npm install && npx wrangler login`）
+
+### 交互式初始化
+
+```bash
+git clone https://github.com/zkl2333/demo-share.git
+cd demo-share
+npm run setup
+```
+
+`npm run setup` 会自动完成以下步骤：
+1. 引导输入自定义子域名（如 `demo.example.com`）、R2 桶名与 Worker 名称
+2. 基于 `worker/wrangler.example.toml` 生成本地 `worker/wrangler.toml`（已被 `.gitignore` 忽略）
+3. 创建 R2 存储桶（若已存在则幂等跳过）
+4. 生成 32 字节随机 hex `API_TOKEN`，通过 stdin 写入 `wrangler secret put API_TOKEN` 并以 `0600` 权限写入 `~/.config/demo-share/config.json`（全程不打印明文 Token）
+5. 部署 Cloudflare Worker
+6. 按需安装本地 CLI 软链（`~/.local/bin/demo-share`）与 Agent Skill（`~/.agents/skills/demo-share/SKILL.md`）
+
+> 想先演练一遍而不改动任何真实文件或 Cloudflare 配置？
+> ```bash
+> node scripts/setup.mjs --dry-run
+> ```
+
+### 发布第一个示例页
+
+```bash
+demo-share ./examples/hello.html --slug hello --title "Hello demo-share"
+```
+
+在浏览器打开 `https://demo.example.com/hello/` 即可看到带 `/health` 实时测速与 Canvas 交互波形的示例页面。
+
+---
+
+## CLI 命令速查
+
+```bash
+# 发布单个 HTML（自动生成随机 slug；非 index.html 自动映射为 index.html）
+demo-share ./prototype.html --title "交互原型"
+
+# 指定可读 slug 发布，或复用同一 slug 原地更新（链接不变，自动清理已移除的旧文件）
+demo-share ./prototype.html --slug my-proto --title "交互原型 v2"
+
+# 发布整个静态目录（自动跳过 .git / node_modules / .DS_Store，二进制文件自动 base64 上传）
+demo-share ./dist --slug dashboard-poc --entry index.html
+
+# 设置自动过期时间（支持 s / m / h / d / never，过期后自动返回 HTTP 410 Gone）
+demo-share ./preview.html --slug sprint-review --ttl 7d
+
+# 设置 / 清除访问密码
+demo-share ./secret.html --slug client-preview --password "your-passphrase"
+demo-share ./secret.html --slug client-preview --clear-password
+
+# 仅在本地检测海外慢 CDN 外链（不上传）
+demo-share check ./dist
+
+# 列出与删除已发布的 Demo
+demo-share list
+demo-share delete my-proto
+
+# 任意命令追加 --json 获取结构化输出
+demo-share list --json
+```
+
+### 配置查找优先级
+
+CLI 原生兼容隔离 `$HOME` 的 Agent 沙箱运行环境，按以下顺序读取配置：
+
+1. 环境变量：`DEMO_SHARE_URL` 与 `DEMO_SHARE_TOKEN`
+2. 环境变量 `DEMO_SHARE_CONFIG` 指定的 JSON 文件路径
+3. `os.homedir()` → `~/.config/demo-share/config.json`
+4. 回退 `os.userInfo().homedir` → `<真实用户目录>/.config/demo-share/config.json`（当 `$HOME` 被沙箱改写时自动兜底）
+
+配置文件格式（权限 `0600`）：
+
+```json
+{
+  "url": "https://demo.example.com",
+  "token": "<YOUR_API_TOKEN>"
+}
+```
+
+---
+
+## 国内访问建议与海外慢 CDN 外链提醒
+
+如果分享对象主要在国内，除了选用国内直连较稳定的域名外，**最容易导致页面白屏或加载极慢的原因往往是 HTML 里引用了海外公共 CDN**。
+
+`demo-share` 在 **CLI 本地预检**（`demo-share check`）和 **Worker 上传接口** 两端均内置了非阻塞外链扫描，检测到以下域名会自动返回提醒：
+
+- `fonts.googleapis.com` / `fonts.gstatic.com`
+- `unpkg.com`
+- `cdn.tailwindcss.com`
+- `ajax.googleapis.com`
+
+**推荐最佳实践**：
+- 单页原型优先采用 **纯内联 CSS + 内联 JS**（参考 [`examples/hello.html`](./examples/hello.html)），零外链依赖、秒开；
+- 字体优先使用系统无衬线字体栈：`-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif`；
+- 如使用 React / Vue / Tailwind / ECharts 等前端框架，建议先本地打包为 `dist/` 再用 `demo-share ./dist` 整目录上传，所有静态资源均随 R2 同源直出。
+
+---
+
+## Remote MCP 接入
+
+部署后的 Worker 在 `POST https://demo.example.com/mcp` 暴露标准 **Streamable HTTP MCP** 接口（`Authorization: Bearer <YOUR_API_TOKEN>` 鉴权），提供 4 个工具：
+
+| 工具名 | 说明 |
+| --- | --- |
+| `publish_html` | 直接提交完整 HTML 文本发布为 `index.html`（支持 `slug`、`title`、`ttl`、`password`、`clearPassword`） |
+| `publish_files` | 提交多文件数组（支持 `utf8` 与 `base64` 编码、指定 `entry`） |
+| `list_demos` | 按最近更新时间倒序列出全部已发布 Demo |
+| `delete_demo` | 按 `slug` 删除指定 Demo 及其 R2 下的全部对象 |
+
+### 客户端通用配置（Claude / Cursor / Antigravity 等）
+
+将 `demo.example.com` 替换为你的域名，`<YOUR_API_TOKEN>` 替换为 `~/.config/demo-share/config.json` 中的 token：
+
+```json
+{
+  "mcpServers": {
+    "demo-share": {
+      "type": "http",
+      "url": "https://demo.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_API_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+---
+
+## Agent Skill 安装
+
+安装标准 Agent Skill 后，支持 Skill 的编码 Agent 会自动按规范检查慢 CDN 并调用本地 `demo-share` CLI 发布成品：
+
+```bash
+npx skills add zkl2333/demo-share --skill demo-share -g
+```
+
+Skill 源码位于 [`skills/demo-share/SKILL.md`](./skills/demo-share/SKILL.md)。
+
+---
+
+## 安全设计
+
+- **默认不公开索引**：根路径 `/` 不暴露任何已发布列表，`/robots.txt` 默认返回 `Disallow: /`。
+- **恒定时间鉴权比对**：管理 API 与 `/mcp` 均对 `API_TOKEN` 进行 SHA-256 恒定时间比对，避免时序侧信道泄露。
+- **独立密码门禁**：每个 Demo 密码均使用随机盐值 SHA-256 存储，解锁后签发绑定 `slug + passwordHash` 的 `HMAC-SHA256` Cookie（`HttpOnly; Secure; SameSite=Lax; Path=/<slug>/`），改密后旧 Cookie 自动失效。
+- **路径穿越防护**：原始 URL 与上传相对路径双重拦截 `..`、反斜杠、空字节及内部保留路径（`_meta.json`、`_unlock`）。
+- **凭据隔离**：`worker/wrangler.toml` 默认被 `.gitignore` 忽略，本地配置强制 `0600` 权限。
+
+---
+
+## 本地开发
+
+```bash
+npm run typecheck   # Worker TypeScript 类型检查
+npm run dev         # 启动本地 Wrangler 开发服务
+npm run deploy      # 部署 Worker 至 Cloudflare
+```
+
+## 开源协议
+
+[MIT](./LICENSE) © 2026 zkl2333

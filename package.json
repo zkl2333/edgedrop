@@ -1,0 +1,37 @@
+{
+  "name": "demo-share",
+  "version": "0.1.0",
+  "description": "Self-hosted AI HTML demo & static artifact publisher on Cloudflare Workers + R2 with Remote MCP, zero-dep CLI, and Agent Skill",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "demo-share": "./cli/demo-share.mjs"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "deploy": "npm --prefix worker run deploy",
+    "typecheck": "npm --prefix worker run typecheck",
+    "dev": "npm --prefix worker run dev"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zkl2333/demo-share.git"
+  },
+  "homepage": "https://github.com/zkl2333/demo-share#readme",
+  "bugs": {
+    "url": "https://github.com/zkl2333/demo-share/issues"
+  },
+  "keywords": [
+    "cloudflare-workers",
+    "cloudflare-r2",
+    "mcp",
+    "ai-agents",
+    "html",
+    "cli",
+    "self-hosted",
+    "static-hosting"
+  ]
+}

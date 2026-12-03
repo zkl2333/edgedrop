@@ -14,6 +14,7 @@ import {
   renderNotFoundPage,
   renderUnlockPage,
 } from "./pages";
+import { consumeAnonRateLimit } from "./rateLimit";
 import {
   cleanupExpiredDemos,
   deleteDemo,
@@ -26,6 +27,11 @@ import {
 } from "./storage";
 import type { Env, PublishRequest } from "./types";
 import {
+  extractBearerToken,
+  extractEditToken,
+  extractPasscode,
+  getPublicUploadPolicy,
+  getPublicUploadSummary,
   getTtlPolicy,
   getTtlPolicySummary,
   getUploadLimits,
@@ -46,11 +52,7 @@ async function isAuthorized(request: Request, env: Env): Promise<boolean> {
   if (!env.API_TOKEN || env.API_TOKEN.length === 0) {
     return false;
   }
-  const authHeader = request.headers.get("Authorization");
-  if (!authHeader) return false;
-  const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
-  if (!match) return false;
-  const token = match[1].trim();
+  const token = extractBearerToken(request);
   if (!token) return false;
   return timingSafeEqualString(token, env.API_TOKEN);
 }
@@ -141,13 +143,12 @@ async function handleUnlockPost(request: Request, env: Env, slug: string): Promi
 
 function checkContentLengthLimit(
   request: Request,
-  env: Env,
+  maxRequestBytes: number,
 ): { contentLength: number; maxRequestBytes: number } | null {
   const raw = request.headers.get("Content-Length");
   if (!raw) return null;
   const contentLength = Number.parseInt(raw.trim(), 10);
   if (!Number.isFinite(contentLength) || contentLength < 0) return null;
-  const { maxRequestBytes } = getUploadLimits(env);
   if (contentLength > maxRequestBytes) {
     return { contentLength, maxRequestBytes };
   }
@@ -305,6 +306,7 @@ export default {
     if (pathname === "/health" && (request.method === "GET" || request.method === "HEAD")) {
       const limits = getUploadLimits(env);
       const ttlPolicy = getTtlPolicySummary(getTtlPolicy(env));
+      const publicUpload = getPublicUploadSummary(getPublicUploadPolicy(env));
       return jsonResponse({
         ok: true,
         service: SERVICE_NAME,
@@ -316,13 +318,15 @@ export default {
           maxRequestBytes: limits.maxRequestBytes,
         },
         ttlPolicy,
+        publicUpload,
       });
     }
 
     if (pathname === "/llms.txt" && (request.method === "GET" || request.method === "HEAD")) {
       const limits = getUploadLimits(env);
       const ttlPolicy = getTtlPolicySummary(getTtlPolicy(env));
-      const md = renderLlmsTxt(origin, limits, ttlPolicy);
+      const publicUpload = getPublicUploadSummary(getPublicUploadPolicy(env));
+      const md = renderLlmsTxt(origin, limits, ttlPolicy, publicUpload);
       const res = markdownResponse(md, 200);
       if (request.method === "HEAD") {
         return new Response(null, { status: res.status, headers: res.headers });
@@ -333,9 +337,12 @@ export default {
     if (pathname === "/" && (request.method === "GET" || request.method === "HEAD")) {
       const limits = getUploadLimits(env);
       const ttlPolicy = getTtlPolicySummary(getTtlPolicy(env));
+      const publicUpload = getPublicUploadSummary(getPublicUploadPolicy(env));
       const res = prefersMarkdown(request.headers.get("Accept"))
-        ? markdownResponse(renderLlmsTxt(origin, limits, ttlPolicy), 200, { Vary: "Accept" })
-        : htmlResponse(renderHomePage(origin, limits, ttlPolicy), 200, {
+        ? markdownResponse(renderLlmsTxt(origin, limits, ttlPolicy, publicUpload), 200, {
+            Vary: "Accept",
+          })
+        : htmlResponse(renderHomePage(origin, limits, ttlPolicy, publicUpload), 200, {
             "Cache-Control": "public, max-age=60",
             Vary: "Accept",
           });
@@ -361,7 +368,9 @@ export default {
 
     // 2. Remote MCP endpoint (/mcp)
     if (pathname === "/mcp") {
-      if (!(await isAuthorized(request, env))) {
+      const isAdmin = await isAuthorized(request, env);
+      const publicUpload = getPublicUploadPolicy(env);
+      if (!isAdmin && publicUpload.mode !== "anonymous") {
         return jsonResponse(
           {
             jsonrpc: "2.0",
@@ -372,7 +381,10 @@ export default {
         );
       }
       if (request.method === "POST") {
-        const exceeded = checkContentLengthLimit(request, env);
+        const maxRequestBytes = isAdmin
+          ? getUploadLimits(env).maxRequestBytes
+          : publicUpload.maxRequestBytes;
+        const exceeded = checkContentLengthLimit(request, maxRequestBytes);
         if (exceeded) {
           return jsonResponse(
             {
@@ -387,18 +399,32 @@ export default {
           );
         }
       }
-      return handleMcpRequest(request, env, origin);
+      return handleMcpRequest(request, env, origin, { isAdmin, publicUpload });
     }
 
     // 3. Management API (/api/*)
     if (pathname.startsWith("/api/")) {
-      if (!(await isAuthorized(request, env))) {
+      const isAdmin = await isAuthorized(request, env);
+      const publicUpload = getPublicUploadPolicy(env);
+
+      // Admin-only routes are ALWAYS blocked for non-admin callers
+      if (
+        (pathname === "/api/demos" && request.method === "GET") ||
+        (pathname === "/api/cleanup" && request.method === "POST")
+      ) {
+        if (!isAdmin) {
+          return jsonResponse({ ok: false, error: "Unauthorized: admin API_TOKEN required" }, 401);
+        }
+      } else if (!isAdmin && publicUpload.mode !== "anonymous") {
         return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
       }
 
       try {
         if (pathname === "/api/publish" && request.method === "POST") {
-          const exceeded = checkContentLengthLimit(request, env);
+          const maxRequestBytes = isAdmin
+            ? getUploadLimits(env).maxRequestBytes
+            : publicUpload.maxRequestBytes;
+          const exceeded = checkContentLengthLimit(request, maxRequestBytes);
           if (exceeded) {
             return jsonResponse(
               {
@@ -414,7 +440,43 @@ export default {
           } catch {
             return jsonResponse({ ok: false, error: "Invalid JSON body" }, 400);
           }
-          const result = await publishDemo(env, origin, body);
+
+          if (isAdmin) {
+            const result = await publishDemo(env, origin, body, { role: "admin" });
+            return jsonResponse(result, 200);
+          }
+
+          if (publicUpload.passcode) {
+            const providedPasscode = extractPasscode(request, body?.passcode);
+            if (
+              !providedPasscode ||
+              !(await timingSafeEqualString(providedPasscode, publicUpload.passcode))
+            ) {
+              return jsonResponse(
+                {
+                  ok: false,
+                  error:
+                    "Unauthorized: valid passcode is required for anonymous publishing (provide X-Passcode header or passcode field).",
+                },
+                401,
+              );
+            }
+          }
+
+          const rl = await consumeAnonRateLimit(request, publicUpload.rateLimitPerHour);
+          if (!rl.allowed) {
+            return jsonResponse(
+              {
+                ok: false,
+                error: `Rate limit exceeded (${rl.limit}/hour per IP). Retry after ${rl.retryAfterSeconds}s.`,
+              },
+              429,
+              { "Retry-After": String(rl.retryAfterSeconds) },
+            );
+          }
+
+          const editToken = extractEditToken(request, body?.editToken);
+          const result = await publishDemo(env, origin, body, { role: "anonymous", editToken });
           return jsonResponse(result, 200);
         }
 
@@ -431,8 +493,32 @@ export default {
         const deleteMatch = /^\/api\/demos\/([^/]+)$/.exec(pathname);
         if (deleteMatch && request.method === "DELETE") {
           const slug = decodeURIComponent(deleteMatch[1]);
-          const result = await deleteDemo(env, slug, origin);
+          if (isAdmin) {
+            const result = await deleteDemo(env, slug, origin, { role: "admin" });
+            return jsonResponse(result, 200);
+          }
+          if (publicUpload.passcode) {
+            const providedPasscode = extractPasscode(request);
+            if (
+              !providedPasscode ||
+              !(await timingSafeEqualString(providedPasscode, publicUpload.passcode))
+            ) {
+              return jsonResponse(
+                {
+                  ok: false,
+                  error: "Unauthorized: valid passcode is required (provide X-Passcode header).",
+                },
+                401,
+              );
+            }
+          }
+          const editToken = extractEditToken(request);
+          const result = await deleteDemo(env, slug, origin, { role: "anonymous", editToken });
           return jsonResponse(result, 200);
+        }
+
+        if (!isAdmin) {
+          return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
         }
 
         return jsonResponse({ ok: false, error: "API route not found" }, 404);

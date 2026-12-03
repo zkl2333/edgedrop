@@ -9,7 +9,37 @@ export interface Env {
   ALLOW_PERMANENT?: string;
   MAX_TTL?: string;
   PINNED_SLUGS?: string;
+  PUBLIC_UPLOAD?: string;
+  ANON_PASSCODE?: string;
+  ANON_MAX_TTL?: string;
+  ANON_MAX_DEMO_BYTES?: string;
+  ANON_MAX_FILE_BYTES?: string;
+  ANON_MAX_FILES?: string;
+  ANON_MAX_REQUEST_BYTES?: string;
+  ANON_RATE_LIMIT_PER_HOUR?: string;
 }
+
+export type PublicUploadMode = "anonymous" | "off";
+
+export interface PublicUploadSummary {
+  mode: PublicUploadMode;
+  requiresPasscode: boolean;
+  maxTtl: string;
+  maxDemoBytes: number;
+  maxFileBytes: number;
+  maxFiles: number;
+  rateLimitPerHour: number;
+}
+
+export interface PublicUploadPolicy extends PublicUploadSummary {
+  maxTtlMs: number;
+  maxRequestBytes: number;
+  passcode: string | null;
+}
+
+export type AuthActor =
+  | { role: "admin" }
+  | { role: "anonymous"; editToken: string | null };
 
 export interface UploadLimits {
   maxDemoBytes: number;
@@ -53,6 +83,8 @@ export interface DemoMeta {
   updatedAt: string;
   expiresAt: string | null;
   passwordHash: string | null;
+  ownerType?: "admin" | "anonymous";
+  editTokenHash?: string | null;
 }
 
 export interface PublishFileInput {
@@ -69,6 +101,8 @@ export interface PublishRequest {
   ttl?: string | null;
   password?: string;
   clearPassword?: boolean;
+  editToken?: string;
+  passcode?: string;
   files: PublishFileInput[];
 }
 
@@ -82,6 +116,8 @@ export interface PublishResult {
   expiresAt: string | null;
   protected: boolean;
   warnings: string[];
+  ownerType?: "admin" | "anonymous";
+  editToken?: string;
 }
 
 export interface DemoSummary {
@@ -96,4 +132,5 @@ export interface DemoSummary {
   expiresAt: string | null;
   expired: boolean;
   protected: boolean;
+  ownerType?: "admin" | "anonymous";
 }

@@ -22,7 +22,8 @@
 | 原地更新同一链接（`--slug`） | **支持（自动清理已删除旧文件）** | 支持 | 通常会换新链接 |
 | 自动过期（`--ttl 7d` → `410 Gone`） | **支持** | 不支持 | 少见 |
 | 单页密码门禁（`--password`） | **支持（加盐 SHA-256 + HMAC Cookie）** | 付费套餐 | 不支持 |
-| 原生 Remote MCP（`/mcp`） | **支持（Streamable HTTP）** | 不支持 | 不支持 |
+| 原生 Remote MCP（`/mcp`） | **支持（Streamable HTTP，支持免 Token 匿名或管理员模式）** | 不支持 | 不支持 |
+| 免 Token 匿名 / 暗号试用模式 | **支持（24h 短 TTL · 2 MiB · 单条 `editToken` · IP 限频）** | 不支持 | 有限支持 |
 | 标准 Agent Skill（`npx skills add`） | **支持** | 不支持 | 不支持 |
 | 原生人机双用首页 `/` 与 `/llms.txt` | **支持（人类引导页 + AI Markdown 端点 + `Accept` 协商）** | 不支持 | 不支持 |
 | 海外慢 CDN 外链预检提醒 | **支持（本地 + 服务端双检查）** | 不支持 | 不支持 |
@@ -52,9 +53,10 @@ demo-share/
 │   │   ├── homePage.ts         # 原生人机引导首页 GET /（零外链，服务端直出当前域名/限额/TTL 策略）
 │   │   ├── llms.ts             # 原生 GET /llms.txt（AI Agent 直读 Markdown 规范端点）
 │   │   ├── cache.ts            # Cloudflare caches.default 规范键与主动失效
-│   │   ├── storage.ts          # R2 读写、上传大小硬上限、原地旧文件与过期对象清理
-│   │   ├── mcp.ts              # Streamable HTTP JSON-RPC 2.0 MCP 服务
-│   │   ├── crypto.ts           # 恒定时间鉴权、加盐 SHA-256、HMAC-SHA256 Cookie 签名
+│   │   ├── rateLimit.ts        # 基于 caches.default 的单 POP 轻量级 IP 每小时限频
+│   │   ├── storage.ts          # R2 读写、管理员/匿名隔离、上传大小硬上限、过期对象清理
+│   │   ├── mcp.ts              # Streamable HTTP JSON-RPC 2.0 MCP 服务（支持匿名与管理员模式）
+│   │   ├── crypto.ts           # 恒定时间鉴权、editToken 与加盐 SHA-256、HMAC-SHA256 Cookie 签名
 │   │   ├── pages.ts            # 内置 400 / 404 / 410 / 密码输入页（无外链纯内联）
 │   │   ├── utils.ts            # MIME 推断、内容协商、路径穿越防护、TTL 解析、慢 CDN 扫描
 │   │   └── types.ts            # 类型定义
@@ -125,7 +127,17 @@ demo-share ./examples/hello.html --slug hello --title "Hello demo-share"
 ## CLI 命令速查
 
 ```bash
-# 发布单个 HTML（自动生成随机 slug；非 index.html 自动映射为 index.html）
+# 免 Token 零配置匿名发布（当服务端 PUBLIC_UPLOAD="anonymous" 时）
+# editToken 会自动保存到 ~/.config/demo-share/edit-tokens.json（0600），后续更新/删除自动附带
+demo-share ./prototype.html --url https://demo.example.com
+demo-share ./prototype.html --url https://demo.example.com --slug <returned-slug>
+demo-share delete <returned-slug> --url https://demo.example.com
+
+# 若实例设置了暗号，或需要显式指定 editToken
+demo-share ./prototype.html --url https://demo.example.com --passcode <passcode>
+demo-share delete <returned-slug> --url https://demo.example.com --edit-token <dse_...>
+
+# 使用管理员配置发布单个 HTML（自动生成随机 slug；非 index.html 自动映射为 index.html）
 demo-share ./prototype.html --title "交互原型"
 
 # 指定可读 slug 发布，或复用同一 slug 原地更新（链接不变，自动清理已移除的旧文件）
@@ -156,10 +168,13 @@ demo-share list --json
 
 CLI 原生兼容隔离 `$HOME` 的 Agent 沙箱运行环境，按以下顺序读取配置：
 
-1. 环境变量：`DEMO_SHARE_URL` 与 `DEMO_SHARE_TOKEN`
-2. 环境变量 `DEMO_SHARE_CONFIG` 指定的 JSON 文件路径
-3. `os.homedir()` → `~/.config/demo-share/config.json`
-4. 回退 `os.userInfo().homedir` → `<真实用户目录>/.config/demo-share/config.json`（当 `$HOME` 被沙箱改写时自动兜底）
+1. 命令行参数：`--url`、`--edit-token`、`--passcode`
+2. 环境变量：`DEMO_SHARE_URL`、`DEMO_SHARE_TOKEN`、`DEMO_SHARE_PASSCODE`
+3. 环境变量 `DEMO_SHARE_CONFIG` 指定的 JSON 文件路径
+4. `os.homedir()` → `~/.config/demo-share/config.json`（匿名 `editToken` 自动保存在 `~/.config/demo-share/edit-tokens.json`，权限 `0600`）
+5. 回退 `os.userInfo().homedir` → `<真实用户目录>/.config/demo-share/`（当 `$HOME` 被沙箱改写时自动兜底）
+
+若未配置 `token` 但通过 `--url` 指定了开放匿名发布的实例，CLI 将直接以匿名模式发布并自动持久化该条 Demo 的 `editToken`，后续原地更新或删除无需手动拷贝令牌。
 
 配置文件格式（权限 `0600`）：
 
@@ -192,18 +207,34 @@ CLI 原生兼容隔离 `$HOME` 的 Agent 沙箱运行环境，按以下顺序读
 
 ## Remote MCP 接入
 
-部署后的 Worker 在 `POST https://demo.example.com/mcp` 暴露标准 **Streamable HTTP MCP** 接口（`Authorization: Bearer <YOUR_API_TOKEN>` 鉴权），提供 4 个工具：
+部署后的 Worker 在 `POST https://demo.example.com/mcp` 暴露标准 **Streamable HTTP MCP** 接口：
+
+- 当 `PUBLIC_UPLOAD = "anonymous"`（默认）时，**无需配置任何 `Authorization` 请求头**即可匿名直连发布 24h / 2 MiB 体验页并获得单条 `editToken`（`list_demos` 保持仅限管理员）。
+- 当 `PUBLIC_UPLOAD = "off"`，或需要管理员配额（30d / 20 MiB / 自定义 slug / 列表 / 清理）时，传入 `Authorization: Bearer <YOUR_API_TOKEN>`。
 
 | 工具名 | 说明 |
 | --- | --- |
-| `publish_html` | 直接提交完整 HTML 文本发布为 `index.html`（支持 `slug`、`title`、`ttl`、`password`、`clearPassword`） |
-| `publish_files` | 提交多文件数组（支持 `utf8` 与 `base64` 编码、指定 `entry`） |
-| `list_demos` | 按最近更新时间倒序列出全部已发布 Demo |
-| `delete_demo` | 按 `slug` 删除指定 Demo 及其 R2 下的全部对象 |
+| `publish_html` | 直接提交完整 HTML 文本发布为 `index.html`（支持 `slug`、`title`、`ttl`、`password`、`clearPassword`、`editToken`、`passcode`） |
+| `publish_files` | 提交多文件数组（支持 `utf8` 与 `base64` 编码、指定 `entry`、`editToken`、`passcode`） |
+| `list_demos` | 按最近更新时间倒序列出全部已发布 Demo（**仅限管理员 `API_TOKEN`**，匿名模式拒绝访问） |
+| `delete_demo` | 按 `slug` 删除指定 Demo 及其 R2 下的全部对象（管理员 Token，或匿名模式下传入对应的 `editToken`） |
 
 ### 客户端通用配置（Claude / Cursor / Antigravity 等）
 
-将 `demo.example.com` 替换为你的域名，`<YOUR_API_TOKEN>` 替换为 `~/.config/demo-share/config.json` 中的 token：
+**免 Token 匿名直连配置**（服务端开启 `PUBLIC_UPLOAD = "anonymous"` 时无需 `headers`）：
+
+```json
+{
+  "mcpServers": {
+    "demo-share": {
+      "type": "http",
+      "url": "https://demo.example.com/mcp"
+    }
+  }
+}
+```
+
+**管理员完整权限配置**（将 `demo.example.com` 替换为你的域名，`<YOUR_API_TOKEN>` 替换为 `~/.config/demo-share/config.json` 中的 token）：
 
 ```json
 {
@@ -230,6 +261,28 @@ npx skills add zkl2333/demo-share --skill demo-share -g
 ```
 
 Skill 源码位于 [`skills/demo-share/SKILL.md`](./skills/demo-share/SKILL.md)。
+
+---
+
+## 免 Token 匿名 / 暗号发布模式（`v0.5.0`）
+
+支持在不暴露管理员 `API_TOKEN` 的前提下，让访客或任意 AI Agent 零配置体验发布，同时严格隔离管理员 Demo 并防止滥用。在 `worker/wrangler.toml` 的 `[vars]` 中可配置：
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `PUBLIC_UPLOAD` | `"anonymous"` | `"anonymous"` 开启免 Token 匿名发布；改为 `"off"` 即可一键切回纯私有管理员模式（未鉴权调用 `/api/*` 与 `/mcp` 全部返回 `401`）。 |
+| `ANON_PASSCODE` | _(未设置)_ | 可选暗号（可用 `[vars]` 或 `wrangler secret put ANON_PASSCODE`）；配置后匿名发布与删除必须携带匹配的 `X-Passcode` 头或 `passcode` 参数（恒定时间比对）。 |
+| `ANON_MAX_TTL` | `"24h"` | 匿名发布的默认 TTL 与最大 TTL 上限，传 `never` 或超过此值在写 R2 前直接返回 `400` 拒绝。 |
+| `ANON_MAX_DEMO_BYTES` | `"2097152"`（2 MiB） | 匿名单次 Demo 解码总大小上限（超限返回 `413`）。 |
+| `ANON_MAX_FILE_BYTES` | `"1048576"`（1 MiB） | 匿名单文件解码大小上限（超限返回 `413`）。 |
+| `ANON_MAX_FILES` | `"30"` | 匿名单 Demo 最大文件数上限（超限返回 `413`）。 |
+| `ANON_MAX_REQUEST_BYTES` | `"3145728"`（3 MiB） | 匿名 `/api/publish` 与 `/mcp` 请求体 `Content-Length` 前置上限（超限返回 `413`）。 |
+| `ANON_RATE_LIMIT_PER_HOUR` | `"20"` | 按客户端 IP 每小时最多匿名发布/更新次数（基于单 POP `caches.default`，零额外 KV/DO 费用；超限返回 `429` + `Retry-After`；设为 `0` 关闭）。 |
+
+**单条 `editToken` 权限隔离**：
+- 匿名创建（不传 `slug`）强制分配随机 8 位 `slug`，并签发一次性高熵 `editToken`（`dse_` + 32 字节随机 hex）；R2 `_meta.json` 仅存加盐 SHA-256 哈希 `editTokenHash`，绝不明文存储。
+- 匿名请求不允许指定自定义不存在的 `slug`，也不允许覆盖或删除管理员及其他人的 Demo（一律返回 `403`）；`GET /api/demos`、`POST /api/cleanup` 与 MCP `list_demos` 一律返回 `401` 拒绝。
+- 携带匹配的 `editToken`（`X-Edit-Token`、`Authorization: Bearer <editToken>` 或参数 `editToken`）即可原地更新或删除该单条匿名 Demo（更新仍受 `ANON_*` 配额与 24h TTL 上限约束）。
 
 ---
 
@@ -262,7 +315,7 @@ Skill 源码位于 [`skills/demo-share/SKILL.md`](./skills/demo-share/SKILL.md)�
 {
   "ok": true,
   "service": "demo-share",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "limits": {
     "maxDemoBytes": 20971520,
     "maxFileBytes": 10485760,
@@ -274,6 +327,15 @@ Skill 源码位于 [`skills/demo-share/SKILL.md`](./skills/demo-share/SKILL.md)�
     "maxTtl": "365d",
     "allowPermanent": true,
     "pinnedSlugsCount": 0
+  },
+  "publicUpload": {
+    "mode": "anonymous",
+    "requiresPasscode": false,
+    "maxTtl": "24h",
+    "maxDemoBytes": 2097152,
+    "maxFileBytes": 1048576,
+    "maxFiles": 30,
+    "rateLimitPerHour": 20
   }
 }
 ```

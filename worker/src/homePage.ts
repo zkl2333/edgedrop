@@ -1,17 +1,19 @@
 import { buildCopyForAiPrompt } from "./llms";
-import type { TtlPolicySummary, UploadLimits } from "./types";
+import type { PublicUploadSummary, TtlPolicySummary, UploadLimits } from "./types";
 import { escapeHtml, formatBytes, SERVICE_NAME, SERVICE_VERSION } from "./utils";
 
 export function renderHomePage(
   origin: string,
   limits: UploadLimits,
   ttlPolicy: TtlPolicySummary,
+  publicUpload: PublicUploadSummary,
 ): string {
   const cleanOrigin = origin.replace(/\/+$/, "");
   const safeOrigin = escapeHtml(cleanOrigin);
   const safeLlmsUrl = escapeHtml(`${cleanOrigin}/llms.txt`);
   const safeMcpUrl = escapeHtml(`${cleanOrigin}/mcp`);
-  const aiPrompt = buildCopyForAiPrompt(cleanOrigin);
+  const isAnon = publicUpload.mode === "anonymous";
+  const aiPrompt = buildCopyForAiPrompt(cleanOrigin, publicUpload);
   const safeAiPrompt = escapeHtml(aiPrompt);
 
   const allowText = ttlPolicy.allowPermanent ? "允许永久" : "禁止永久";
@@ -23,11 +25,37 @@ export function renderHomePage(
 
   const maxFileText = formatBytes(limits.maxFileBytes);
   const maxDemoText = formatBytes(limits.maxDemoBytes);
+  const anonMaxFileText = formatBytes(publicUpload.maxFileBytes);
+  const anonMaxDemoText = formatBytes(publicUpload.maxDemoBytes);
+  const anonRateText =
+    publicUpload.rateLimitPerHour > 0 ? `${publicUpload.rateLimitPerHour} 次/小时/IP` : "未开启限频";
+  const anonQuotaLine = `${publicUpload.maxTtl} 自动过期 · 单 Demo ≤ ${anonMaxDemoText} · 单文件 ≤ ${anonMaxFileText} · ≤ ${publicUpload.maxFiles} 文件 · ${anonRateText}`;
+  const safeAnonQuotaLine = escapeHtml(anonQuotaLine);
   const safeLimitsSummary = escapeHtml(
-    `单文件 ≤ ${maxFileText} · 单 Demo ≤ ${maxDemoText} · 最多 ${limits.maxFiles} 文件`,
+    isAnon
+      ? `匿名模式：${anonQuotaLine} ｜ 管理员：单 Demo ≤ ${maxDemoText} · ${ttlSummary}`
+      : `单文件 ≤ ${maxFileText} · 单 Demo ≤ ${maxDemoText} · 最多 ${limits.maxFiles} 文件`,
   );
 
-  const mcpSnippet = JSON.stringify(
+  const anonMcpConfigObj: Record<string, unknown> = {
+    type: "http",
+    url: `${cleanOrigin}/mcp`,
+  };
+  if (publicUpload.requiresPasscode) {
+    anonMcpConfigObj.headers = { "X-Passcode": "<PASSCODE>" };
+  }
+  const anonMcpSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        "demo-share": anonMcpConfigObj,
+      },
+    },
+    null,
+    2,
+  );
+  const safeAnonMcpSnippet = escapeHtml(anonMcpSnippet);
+
+  const adminMcpSnippet = JSON.stringify(
     {
       mcpServers: {
         "demo-share": {
@@ -42,9 +70,96 @@ export function renderHomePage(
     null,
     2,
   );
-  const safeMcpSnippet = escapeHtml(mcpSnippet);
+  const safeAdminMcpSnippet = escapeHtml(adminMcpSnippet);
+
+  const anonCurlSnippet = `curl -sS -X POST ${cleanOrigin}/api/publish \\
+  -H "Content-Type: application/json" \\${
+    publicUpload.requiresPasscode ? `\n  -H "X-Passcode: <PASSCODE>" \\` : ""
+  }
+  -d '{"title":"Quick Demo","files":[{"path":"index.html","content":"<h1>Hello demo-share</h1>"}]}'`;
+  const safeAnonCurlSnippet = escapeHtml(anonCurlSnippet);
+
+  const anonCliSnippet = `# 免 Token 零配置直接发布（editToken 自动保存到 ~/.config/demo-share/edit-tokens.json）
+demo-share ./prototype.html --url ${cleanOrigin}${publicUpload.requiresPasscode ? " --passcode <PASSCODE>" : ""}
+
+# 复用返回的随机 slug 原地更新，或删除（自动附带已保存的 editToken）
+demo-share ./prototype.html --url ${cleanOrigin} --slug <returned-slug>
+demo-share delete <returned-slug> --url ${cleanOrigin}`;
+  const safeAnonCliSnippet = escapeHtml(anonCliSnippet);
 
   const safeCurlNegotiation = escapeHtml(`curl -H "Accept: text/markdown" ${cleanOrigin}/`);
+
+  const modePillHtml = isAnon
+    ? `<span class="policy-pill" title="已开启免 Token 匿名发布">${escapeHtml(
+        publicUpload.requiresPasscode
+          ? `暗号匿名发布 · ${publicUpload.maxTtl} / ${anonMaxDemoText}`
+          : `免 Token 即刻试用 · ${publicUpload.maxTtl} / ${anonMaxDemoText}`,
+      )}</span>`
+    : `<span class="policy-pill" title="当前实例 TTL 策略">私有模式 · TTL: ${safeTtlSummary}</span>`;
+
+  const quickTrySectionHtml = isAnon
+    ? `    <!-- Zero-Config Anonymous Try-Out -->
+    <section class="section" aria-labelledby="anonQuickTitle">
+      <div class="section-head">
+        <h2 id="anonQuickTitle">零配置免 Token 即刻体验${publicUpload.requiresPasscode ? "（需暗号）" : ""}</h2>
+        <p class="section-sub">${safeAnonQuotaLine}</p>
+      </div>
+
+      <div class="grid-2">
+        <article class="card">
+          <div class="card-head">
+            <div class="card-title-row">
+              <span class="badge badge-brand">免鉴权 MCP</span>
+              <h3>无需 <code>Authorization</code> 头直连</h3>
+            </div>
+            <span class="badge">Zero Config</span>
+          </div>
+          <p>
+            把下面配置填进任意支持 HTTP MCP 的客户端即可直接调用 <code>publish_html</code> / <code>publish_files</code>，创建时自动分配随机短链并返回一次性 <code>editToken</code>（仅用于原地更新或删除该条 Demo）。
+          </p>
+          <div class="code-wrap">
+            <div class="code-bar">
+              <span>json · 免 Token Remote MCP 配置</span>
+              <button class="btn btn-sm copy-code-btn" type="button" data-copy-target="code-anon-mcp">复制</button>
+            </div>
+            <pre id="code-anon-mcp">${safeAnonMcpSnippet}</pre>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <div class="card-title-row">
+              <span class="badge badge-brand">免 Token curl / CLI</span>
+              <h3>一条命令秒出 24h 体验链</h3>
+            </div>
+            <span class="badge">Scoped editToken</span>
+          </div>
+          <p>
+            无需配置 <code>API_TOKEN</code> 也能直连发布；服务端强制随机 8 位 slug、写前拦截超额与越权覆盖，且匿名访问绝不开放列表接口。
+          </p>
+          <div class="code-wrap">
+            <div class="code-bar">
+              <span>bash · 免 Token HTTP API (curl)</span>
+              <button class="btn btn-sm copy-code-btn" type="button" data-copy-target="code-anon-curl">复制</button>
+            </div>
+            <pre id="code-anon-curl">${safeAnonCurlSnippet}</pre>
+          </div>
+          <div class="code-wrap">
+            <div class="code-bar">
+              <span>bash · 免 Token 本地 CLI</span>
+              <button class="btn btn-sm copy-code-btn" type="button" data-copy-target="code-anon-cli">复制</button>
+            </div>
+            <pre id="code-anon-cli">${safeAnonCliSnippet}</pre>
+          </div>
+        </article>
+      </div>
+
+      <div class="callout callout-brand">
+        安全隔离：匿名发布强制随机 slug，返回的一次性 <code>editToken</code> 仅在 R2 存加盐 SHA-256 哈希；凭 <code>editToken</code> 仅可更新/删除自己的单条 Demo，无法覆盖管理员或他人页面，也无法调用 <code>GET /api/demos</code> 或 <code>list_demos</code>。
+      </div>
+    </section>
+`
+    : "";
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -747,7 +862,7 @@ export function renderHomePage(
           <span class="health-dot" aria-hidden="true"></span>
           <span id="healthText">Checking /health…</span>
         </button>
-        <span class="policy-pill" title="当前实例 TTL 策略">TTL: ${safeTtlSummary}</span>
+        ${modePillHtml}
       </div>
 
       <div class="nav-actions">
@@ -796,25 +911,29 @@ export function renderHomePage(
 
       <div class="hero-metrics">
         <div class="metric">
-          <span class="metric-val">&lt; 1 秒发布</span>
-          <span class="metric-label">单文件或 dist/ 直传 R2</span>
+          <span class="metric-val">${isAnon ? "免 Token 即刻体验" : "私有 Token 模式"}</span>
+          <span class="metric-label">${
+            isAnon
+              ? escapeHtml(`匿名 ${publicUpload.maxTtl} · ≤ ${anonMaxDemoText} · 独立 editToken`)
+              : "所有发布与管理接口均需 API_TOKEN"
+          }</span>
         </div>
         <div class="metric">
           <span class="metric-val">$0 起步</span>
           <span class="metric-label">Cloudflare 免费额度即可运行</span>
         </div>
         <div class="metric">
-          <span class="metric-val">${escapeHtml(ttlPolicy.defaultTtl)} 默认 · ${escapeHtml(allowText)}</span>
-          <span class="metric-label">当前实例 TTL（最长 ${escapeHtml(ttlPolicy.maxTtl)}）</span>
+          <span class="metric-val">管理员 ${escapeHtml(ttlPolicy.defaultTtl)} · ${escapeHtml(allowText)}</span>
+          <span class="metric-label">最长 ${escapeHtml(ttlPolicy.maxTtl)}（支持自定义 slug）</span>
         </div>
         <div class="metric">
-          <span class="metric-val">单 Demo ≤ ${escapeHtml(maxDemoText)}</span>
+          <span class="metric-val">管理员 ≤ ${escapeHtml(maxDemoText)}</span>
           <span class="metric-label">单文件 ≤ ${escapeHtml(maxFileText)} · ≤ ${limits.maxFiles} 文件</span>
         </div>
       </div>
     </section>
 
-    <!-- /llms.txt Entry Card -->
+${quickTrySectionHtml}    <!-- /llms.txt Entry Card -->
     <section class="llms-card" aria-labelledby="llmsTitle">
       <div class="llms-head">
         <h2 id="llmsTitle">
@@ -922,32 +1041,47 @@ demo-share delete my-proto</pre>
             <span class="badge">Streamable HTTP · JSON-RPC 2.0</span>
           </div>
           <p>
-            无需安装本地 CLI：Worker 原生暴露标准 Streamable HTTP MCP 端点，填入你的 <code>API_TOKEN</code> 即可让任何支持 HTTP MCP 的客户端直接发布与管理 Demo。
+            ${
+              isAnon
+                ? `无需安装本地 CLI：Worker 原生暴露标准 Streamable HTTP MCP 端点。<strong>免 Token 即可直接匿名发布</strong>（24h / ${escapeHtml(anonMaxDemoText)} / 返回单条 <code>editToken</code>），填入管理员 <code>API_TOKEN</code> 可解锁 ${escapeHtml(ttlPolicy.defaultTtl)} 有效期、${escapeHtml(maxDemoText)} 配额、自定义 slug 与 <code>list_demos</code>。`
+                : `无需安装本地 CLI：Worker 原生暴露标准 Streamable HTTP MCP 端点，填入你的管理员 <code>API_TOKEN</code> 即可让任何支持 HTTP MCP 的客户端直接发布与管理 Demo。`
+            }
           </p>
           <div class="code-wrap">
             <div class="code-bar">
-              <span>json · MCP 客户端配置片段</span>
+              <span>${isAnon ? "json · 免 Token 匿名直连配置" : "json · MCP 客户端配置片段（需管理员 Token）"}</span>
               <button class="btn btn-sm copy-code-btn" type="button" data-copy-target="code-mcp">复制</button>
             </div>
-            <pre id="code-mcp">${safeMcpSnippet}</pre>
-          </div>
+            <pre id="code-mcp">${isAnon ? safeAnonMcpSnippet : safeAdminMcpSnippet}</pre>
+          </div>${
+            isAnon
+              ? `
+          <div class="code-wrap">
+            <div class="code-bar">
+              <span>json · 管理员完整权限配置（30d / ${escapeHtml(maxDemoText)} / 自定义 slug / 列表）</span>
+              <button class="btn btn-sm copy-code-btn" type="button" data-copy-target="code-mcp-admin">复制</button>
+            </div>
+            <pre id="code-mcp-admin">${safeAdminMcpSnippet}</pre>
+          </div>`
+              : ""
+          }
 
           <div class="tool-grid">
             <div class="tool-item">
               <div class="tool-name">publish_html</div>
-              <div class="tool-desc">直接把完整 HTML 字符串发布为 <code>index.html</code>（支持 slug / title / ttl / password）。</div>
+              <div class="tool-desc">直接把完整 HTML 字符串发布为 <code>index.html</code>（支持 slug / title / ttl / password / editToken / passcode）。</div>
             </div>
             <div class="tool-item">
               <div class="tool-name">publish_files</div>
-              <div class="tool-desc">批量发布多文件静态资源（支持 <code>utf8</code> / <code>base64</code> 与自定义 <code>entry</code>）。</div>
+              <div class="tool-desc">批量发布多文件静态资源（支持 <code>utf8</code> / <code>base64</code>、自定义 <code>entry</code> 与 <code>editToken</code> 原地更新）。</div>
             </div>
             <div class="tool-item">
               <div class="tool-name">list_demos</div>
-              <div class="tool-desc">按最近更新时间倒序列出所有已发布 Demo 的元信息、过期与加密状态。</div>
+              <div class="tool-desc">按最近更新时间倒序列出所有已发布 Demo（仅限管理员 <code>API_TOKEN</code>，匿名模式禁用）。</div>
             </div>
             <div class="tool-item">
               <div class="tool-name">delete_demo</div>
-              <div class="tool-desc">按 <code>slug</code> 彻底删除指定 Demo 及 R2 下的全部关联对象。</div>
+              <div class="tool-desc">按 <code>slug</code> 彻底删除指定 Demo 及 R2 关联对象（匿名模式凭对应 <code>editToken</code> 删除单条）。</div>
             </div>
           </div>
         </article>

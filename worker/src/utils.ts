@@ -1,12 +1,29 @@
-import type { Env, TtlPolicy, TtlPolicySummary, UploadLimits } from "./types";
+import type {
+  Env,
+  PublicUploadMode,
+  PublicUploadPolicy,
+  PublicUploadSummary,
+  TtlPolicy,
+  TtlPolicySummary,
+  UploadLimits,
+} from "./types";
 
 export const SERVICE_NAME = "demo-share";
-export const SERVICE_VERSION = "0.4.0";
+export const SERVICE_VERSION = "0.5.0";
 
 export const DEFAULT_MAX_DEMO_BYTES = 20 * 1024 * 1024; // 20 MiB
 export const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MiB
 export const DEFAULT_MAX_FILES = 500;
 export const DEFAULT_MAX_REQUEST_BYTES = 30 * 1024 * 1024; // 30 MiB
+
+export const DEFAULT_PUBLIC_UPLOAD_MODE: PublicUploadMode = "anonymous";
+export const DEFAULT_ANON_MAX_TTL_VALUE = "24h";
+export const DEFAULT_ANON_MAX_TTL_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_ANON_MAX_DEMO_BYTES = 2 * 1024 * 1024; // 2 MiB
+export const DEFAULT_ANON_MAX_FILE_BYTES = 1 * 1024 * 1024; // 1 MiB
+export const DEFAULT_ANON_MAX_FILES = 30;
+export const DEFAULT_ANON_MAX_REQUEST_BYTES = 3 * 1024 * 1024; // 3 MiB
+export const DEFAULT_ANON_RATE_LIMIT_PER_HOUR = 20;
 
 export const DEFAULT_TTL_VALUE = "30d";
 export const DEFAULT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -20,6 +37,14 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
   if (!trimmed) return fallback;
   const parsed = Number.parseInt(trimmed, 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function parseNonNegativeInt(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw === null) return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
 export function getUploadLimits(env: Env): UploadLimits {
@@ -202,6 +227,90 @@ export function getTtlPolicySummary(policy: TtlPolicy): TtlPolicySummary {
     allowPermanent: policy.allowPermanent,
     pinnedSlugsCount: policy.pinnedSlugs.size,
   };
+}
+
+function parsePublicUploadMode(raw: string | undefined): PublicUploadMode {
+  if (raw === undefined || raw === null) return DEFAULT_PUBLIC_UPLOAD_MODE;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed || trimmed === "anonymous") {
+    return "anonymous";
+  }
+  return "off";
+}
+
+export function getPublicUploadPolicy(env: Env): PublicUploadPolicy {
+  const mode = parsePublicUploadMode(env.PUBLIC_UPLOAD);
+  const passcode =
+    typeof env.ANON_PASSCODE === "string" && env.ANON_PASSCODE.length > 0
+      ? env.ANON_PASSCODE
+      : null;
+
+  let maxTtl = DEFAULT_ANON_MAX_TTL_VALUE;
+  let maxTtlMs = DEFAULT_ANON_MAX_TTL_MS;
+  if (typeof env.ANON_MAX_TTL === "string" && env.ANON_MAX_TTL.trim() !== "") {
+    const parsed = parseTtlValue(env.ANON_MAX_TTL);
+    if (parsed.ok && !parsed.permanent && parsed.durationMs <= HARD_MAX_TTL_MS) {
+      maxTtl = parsed.canonical;
+      maxTtlMs = parsed.durationMs;
+    }
+  }
+
+  return {
+    mode,
+    requiresPasscode: Boolean(passcode),
+    passcode,
+    maxTtl,
+    maxTtlMs,
+    maxDemoBytes: parsePositiveInt(env.ANON_MAX_DEMO_BYTES, DEFAULT_ANON_MAX_DEMO_BYTES),
+    maxFileBytes: parsePositiveInt(env.ANON_MAX_FILE_BYTES, DEFAULT_ANON_MAX_FILE_BYTES),
+    maxFiles: parsePositiveInt(env.ANON_MAX_FILES, DEFAULT_ANON_MAX_FILES),
+    maxRequestBytes: parsePositiveInt(env.ANON_MAX_REQUEST_BYTES, DEFAULT_ANON_MAX_REQUEST_BYTES),
+    rateLimitPerHour: parseNonNegativeInt(
+      env.ANON_RATE_LIMIT_PER_HOUR,
+      DEFAULT_ANON_RATE_LIMIT_PER_HOUR,
+    ),
+  };
+}
+
+export function getPublicUploadSummary(policy: PublicUploadPolicy): PublicUploadSummary {
+  return {
+    mode: policy.mode,
+    requiresPasscode: policy.requiresPasscode,
+    maxTtl: policy.maxTtl,
+    maxDemoBytes: policy.maxDemoBytes,
+    maxFileBytes: policy.maxFileBytes,
+    maxFiles: policy.maxFiles,
+    rateLimitPerHour: policy.rateLimitPerHour,
+  };
+}
+
+export function extractBearerToken(request: Request): string | null {
+  const authHeader = request.headers.get("Authorization");
+  if (!authHeader) return null;
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  if (!match) return null;
+  const token = match[1].trim();
+  return token || null;
+}
+
+export function extractEditToken(request: Request, explicitToken?: unknown): string | null {
+  if (typeof explicitToken === "string" && explicitToken.trim()) {
+    return explicitToken.trim();
+  }
+  const headerToken = request.headers.get("X-Edit-Token")?.trim();
+  if (headerToken) return headerToken;
+  return extractBearerToken(request);
+}
+
+export function extractPasscode(request: Request, explicitPasscode?: unknown): string | null {
+  const headerCode = request.headers.get("X-Passcode");
+  if (headerCode !== null && headerCode.length > 0) {
+    return headerCode;
+  }
+  if (typeof explicitPasscode === "string" && explicitPasscode.length > 0) {
+    return explicitPasscode;
+  }
+  return null;
 }
 
 export function hasRawPathTraversal(rawUrl: string): boolean {

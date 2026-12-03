@@ -43,25 +43,47 @@ function printHelp() {
 Usage:
   demo-share <file.html | dir> [options]
   demo-share publish <file.html | dir> [options]
-  demo-share list [--json]
-  demo-share delete <slug> [--json]
+  demo-share list [--url <baseUrl>] [--json]
+  demo-share delete <slug> [options]
   demo-share check <file.html | dir> [--json]
   demo-share --help
 
-Publish Options:
-  --slug <slug>          Custom URL slug (reuse existing slug to update in place)
+Publish / Delete Options:
+  --url <baseUrl>        Target demo-share service URL (enables tokenless anonymous publish without config.json)
+  --slug <slug>          Custom URL slug (admin) or existing anonymous slug to update in place with editToken
+  --edit-token <token>   Scoped editToken for updating/deleting an anonymous demo (auto-loaded from edit-tokens.json if saved)
+  --passcode <code>      Optional anonymous upload passcode (or env DEMO_SHARE_PASSCODE)
   --title <title>        Human-readable title
   --entry <file>         Entry file path inside directory (default: index.html)
-  --ttl <duration>       Expiration time (e.g. 2s, 30m, 24h, 7d, 30d, never; omitted uses server DEFAULT_TTL, default 30d; 'never' and max depend on ALLOW_PERMANENT / MAX_TTL)
+  --ttl <duration>       Expiration time (e.g. 2s, 30m, 24h, 7d, 30d, never; anonymous mode caps at ANON_MAX_TTL, default 24h)
   --password <pw>        Protect demo with a password
   --clear-password       Remove password protection when updating an existing slug
   --json                 Output raw JSON response
 
+Tokenless Anonymous Examples:
+  demo-share ./prototype.html --url https://demo.example.com
+  demo-share ./prototype.html --url https://demo.example.com --slug <returned-slug>
+  demo-share delete <returned-slug> --url https://demo.example.com
+
 Configuration priority:
-  1. Environment variables: DEMO_SHARE_URL, DEMO_SHARE_TOKEN
-  2. Config file in DEMO_SHARE_CONFIG
-  3. ~/.config/demo-share/config.json (via os.homedir())
-  4. Fallback: <userInfo.homedir>/.config/demo-share/config.json (for isolated HOME)`);
+  1. CLI flags: --url, --edit-token, --passcode
+  2. Environment variables: DEMO_SHARE_URL, DEMO_SHARE_TOKEN, DEMO_SHARE_PASSCODE
+  3. Config file in DEMO_SHARE_CONFIG
+  4. ~/.config/demo-share/config.json (via os.homedir())
+  5. Fallback: <userInfo.homedir>/.config/demo-share/config.json (for isolated HOME)
+  * Anonymous editTokens are automatically saved to ~/.config/demo-share/edit-tokens.json (0600)`);
+}
+
+function getFallbackHome() {
+  try {
+    const userHome = os.userInfo().homedir;
+    if (userHome && userHome !== os.homedir()) {
+      return userHome;
+    }
+  } catch {
+    // Ignore os.userInfo() errors in containers without a passwd entry
+  }
+  return null;
 }
 
 function getConfigPath() {
@@ -72,21 +94,110 @@ function getConfigPath() {
   if (fs.existsSync(primary)) {
     return primary;
   }
-  try {
-    const userHome = os.userInfo().homedir;
-    if (userHome && userHome !== os.homedir()) {
-      const fallback = path.join(userHome, ".config", "demo-share", "config.json");
-      if (fs.existsSync(fallback)) {
-        return fallback;
-      }
+  const userHome = getFallbackHome();
+  if (userHome) {
+    const fallback = path.join(userHome, ".config", "demo-share", "config.json");
+    if (fs.existsSync(fallback)) {
+      return fallback;
     }
-  } catch {
-    // Ignore os.userInfo() errors in containers without a passwd entry
   }
   return primary;
 }
 
-function loadConfig() {
+function getEditTokensPath() {
+  if (process.env.DEMO_SHARE_EDIT_TOKENS) {
+    return process.env.DEMO_SHARE_EDIT_TOKENS;
+  }
+  const primary = path.join(os.homedir(), ".config", "demo-share", "edit-tokens.json");
+  if (fs.existsSync(primary)) {
+    return primary;
+  }
+  const userHome = getFallbackHome();
+  if (userHome) {
+    const fallback = path.join(userHome, ".config", "demo-share", "edit-tokens.json");
+    if (fs.existsSync(fallback)) {
+      return fallback;
+    }
+    const fallbackCfg = path.join(userHome, ".config", "demo-share", "config.json");
+    if (fs.existsSync(fallbackCfg) && !fs.existsSync(path.dirname(primary))) {
+      return fallback;
+    }
+  }
+  return primary;
+}
+
+function normalizeOriginKey(rawUrl) {
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return String(rawUrl || "").trim().replace(/\/+$/, "");
+  }
+}
+
+function editTokenStoreKey(serviceUrl, slug) {
+  return `${normalizeOriginKey(serviceUrl)}|${String(slug || "").trim().toLowerCase()}`;
+}
+
+function loadEditTokensStore() {
+  const storePath = getEditTokensPath();
+  if (!fs.existsSync(storePath)) {
+    return { storePath, data: {} };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return { storePath, data: parsed };
+    }
+  } catch {
+    // Ignore corrupted edit-tokens store
+  }
+  return { storePath, data: {} };
+}
+
+function saveEditTokensStore(storePath, data) {
+  const dir = path.dirname(storePath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(storePath, `${JSON.stringify(data, null, 2)}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+  try {
+    fs.chmodSync(storePath, 0o600);
+  } catch {
+    // Ignore chmod errors on non-POSIX filesystems
+  }
+}
+
+function getSavedEditToken(serviceUrl, slug) {
+  const { data } = loadEditTokensStore();
+  const entry = data[editTokenStoreKey(serviceUrl, slug)];
+  if (entry && typeof entry.editToken === "string" && entry.editToken.trim()) {
+    return entry.editToken.trim();
+  }
+  return "";
+}
+
+function rememberEditToken(serviceUrl, slug, entry) {
+  const { storePath, data } = loadEditTokensStore();
+  data[editTokenStoreKey(serviceUrl, slug)] = {
+    editToken: entry.editToken,
+    expiresAt: entry.expiresAt ?? null,
+    url: entry.url,
+  };
+  saveEditTokensStore(storePath, data);
+  return storePath;
+}
+
+function forgetEditToken(serviceUrl, slug) {
+  const { storePath, data } = loadEditTokensStore();
+  const key = editTokenStoreKey(serviceUrl, slug);
+  if (Object.prototype.hasOwnProperty.call(data, key)) {
+    delete data[key];
+    saveEditTokensStore(storePath, data);
+  }
+}
+
+function loadConfig(opts = {}, { requireToken = false } = {}) {
   let fileCfg = {};
   const cfgPath = getConfigPath();
   if (fs.existsSync(cfgPath)) {
@@ -97,19 +208,35 @@ function loadConfig() {
       throw new Error(`Failed to parse config file ${cfgPath}: ${err.message}`);
     }
   }
-  const url = (process.env.DEMO_SHARE_URL || fileCfg.url || "").trim().replace(/\/+$/, "");
-  const token = (process.env.DEMO_SHARE_TOKEN || fileCfg.token || "").trim();
+  const fileUrl = (fileCfg.url || "").trim().replace(/\/+$/, "");
+  const envUrl = (process.env.DEMO_SHARE_URL || "").trim().replace(/\/+$/, "");
+  const cliUrl = (opts.url || "").trim().replace(/\/+$/, "");
+  const url = cliUrl || envUrl || fileUrl;
+
   if (!url) {
     throw new Error(
-      `Missing service URL. Set DEMO_SHARE_URL or configure "url" in ${cfgPath}`,
+      `Missing service URL. Pass --url <baseUrl>, set DEMO_SHARE_URL, or configure "url" in ${cfgPath}`,
     );
   }
-  if (!token) {
+
+  // Never leak a saved admin token to a different origin passed via --url
+  const sameOriginAsConfig = !fileUrl || normalizeOriginKey(url) === normalizeOriginKey(fileUrl);
+  const envToken = (process.env.DEMO_SHARE_TOKEN || "").trim();
+  const fileToken = sameOriginAsConfig ? (fileCfg.token || "").trim() : "";
+  const token = envToken || fileToken;
+
+  const passcode = (
+    opts.passcode ||
+    process.env.DEMO_SHARE_PASSCODE ||
+    (sameOriginAsConfig ? fileCfg.passcode || "" : "")
+  ).trim();
+
+  if (requireToken && !token) {
     throw new Error(
       `Missing API token. Set DEMO_SHARE_TOKEN or configure "token" in ${cfgPath}`,
     );
   }
-  return { url, token };
+  return { url, token, passcode };
 }
 
 function guessContentType(relPath) {
@@ -291,17 +418,23 @@ function parseArgs(argv) {
     } else if (arg === "--clear-password") {
       opts.clearPassword = true;
     } else if (
+      arg === "--url" ||
       arg === "--slug" ||
       arg === "--title" ||
       arg === "--entry" ||
       arg === "--ttl" ||
-      arg === "--password"
+      arg === "--password" ||
+      arg === "--edit-token" ||
+      arg === "--passcode"
     ) {
       const next = argv[++i];
       if (next === undefined) {
         throw new Error(`Option ${arg} requires a value`);
       }
-      opts[arg.slice(2)] = next;
+      const key = arg === "--edit-token" ? "editToken" : arg.slice(2);
+      opts[key] = next;
+    } else if (arg.startsWith("--url=")) {
+      opts.url = arg.slice("--url=".length);
     } else if (arg.startsWith("--slug=")) {
       opts.slug = arg.slice("--slug=".length);
     } else if (arg.startsWith("--title=")) {
@@ -312,6 +445,10 @@ function parseArgs(argv) {
       opts.ttl = arg.slice("--ttl=".length);
     } else if (arg.startsWith("--password=")) {
       opts.password = arg.slice("--password=".length);
+    } else if (arg.startsWith("--edit-token=")) {
+      opts.editToken = arg.slice("--edit-token=".length);
+    } else if (arg.startsWith("--passcode=")) {
+      opts.passcode = arg.slice("--passcode=".length);
     } else if (arg.startsWith("-")) {
       throw new Error(`Unknown option: ${arg}`);
     } else {
@@ -322,11 +459,17 @@ function parseArgs(argv) {
   return { positionals, opts };
 }
 
-async function apiRequest(config, method, endpoint, body) {
+async function apiRequest(config, method, endpoint, body, extraHeaders = {}) {
   const headers = {
-    Authorization: `Bearer ${config.token}`,
     Accept: "application/json",
+    ...extraHeaders,
   };
+  if (config.token) {
+    headers.Authorization = `Bearer ${config.token}`;
+  }
+  if (config.passcode) {
+    headers["X-Passcode"] = config.passcode;
+  }
   let payload;
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
@@ -352,7 +495,7 @@ async function apiRequest(config, method, endpoint, body) {
 }
 
 async function cmdPublish(targetPath, opts) {
-  const config = loadConfig();
+  const config = loadConfig(opts, { requireToken: false });
   const { files, defaultEntry } = await collectFiles(targetPath, opts.entry);
 
   const payload = {
@@ -370,7 +513,44 @@ async function cmdPublish(targetPath, opts) {
   if (opts.password !== undefined) payload.password = opts.password;
   if (opts.clearPassword) payload.clearPassword = true;
 
-  const result = await apiRequest(config, "POST", "/api/publish", payload);
+  const extraHeaders = {};
+  if (!config.token && opts.slug) {
+    const editToken = (opts.editToken || "").trim() || getSavedEditToken(config.url, opts.slug);
+    if (editToken) {
+      extraHeaders["X-Edit-Token"] = editToken;
+    }
+  } else if (opts.editToken && opts.editToken.trim()) {
+    extraHeaders["X-Edit-Token"] = opts.editToken.trim();
+  }
+
+  const result = await apiRequest(config, "POST", "/api/publish", payload, extraHeaders);
+
+  let savedTokenPath = null;
+  if (typeof result.editToken === "string" && result.editToken.trim()) {
+    try {
+      savedTokenPath = rememberEditToken(config.url, result.slug, {
+        editToken: result.editToken.trim(),
+        expiresAt: result.expiresAt ?? null,
+        url: result.url,
+      });
+    } catch {
+      // Non-fatal: still return publish result
+    }
+  } else if (result.updated && !config.token && result.slug) {
+    // Keep expiresAt fresh in local edit-tokens store if present
+    const existingToken = (opts.editToken || "").trim() || getSavedEditToken(config.url, result.slug);
+    if (existingToken) {
+      try {
+        rememberEditToken(config.url, result.slug, {
+          editToken: existingToken,
+          expiresAt: result.expiresAt ?? null,
+          url: result.url,
+        });
+      } catch {
+        // Ignore store refresh errors
+      }
+    }
+  }
 
   if (opts.json) {
     console.log(JSON.stringify(result, null, 2));
@@ -382,6 +562,20 @@ async function cmdPublish(targetPath, opts) {
   console.log(
     `  slug=${result.slug}  files=${result.fileCount}  size=${formatBytes(result.totalBytes)}  protected=${result.protected ? "yes" : "no"}  expires=${result.expiresAt || "never"}`,
   );
+  if (result.editToken) {
+    if (savedTokenPath) {
+      console.log(
+        `  editToken saved to ${savedTokenPath} (mode 0600) — future "--slug ${result.slug}" updates and "delete ${result.slug}" will attach it automatically.`,
+      );
+      console.log(
+        `  Tip: run with --json to inspect the raw editToken, or pass --edit-token <token> explicitly.`,
+      );
+    } else {
+      console.log(
+        `  editToken=${result.editToken} (save this one-time token to update or delete "${result.slug}")`,
+      );
+    }
+  }
   if (Array.isArray(result.warnings) && result.warnings.length > 0) {
     console.warn("\nWarnings:");
     for (const w of result.warnings) {
@@ -391,7 +585,7 @@ async function cmdPublish(targetPath, opts) {
 }
 
 async function cmdList(opts) {
-  const config = loadConfig();
+  const config = loadConfig(opts, { requireToken: true });
   const result = await apiRequest(config, "GET", "/api/demos");
 
   if (opts.json) {
@@ -406,6 +600,7 @@ async function cmdList(opts) {
   }
   for (const d of demos) {
     const flags = [];
+    if (d.ownerType === "anonymous") flags.push("anonymous");
     if (d.protected) flags.push("protected");
     if (d.expired) flags.push("EXPIRED");
     else if (d.expiresAt) flags.push(`expires:${d.expiresAt}`);
@@ -418,10 +613,32 @@ async function cmdList(opts) {
 
 async function cmdDelete(slug, opts) {
   if (!slug) {
-    throw new Error("Usage: demo-share delete <slug>");
+    throw new Error("Usage: demo-share delete <slug> [--url <baseUrl>] [--edit-token <token>]");
   }
-  const config = loadConfig();
-  const result = await apiRequest(config, "DELETE", `/api/demos/${encodeURIComponent(slug)}`);
+  const config = loadConfig(opts, { requireToken: false });
+  const extraHeaders = {};
+  if (!config.token) {
+    const editToken = (opts.editToken || "").trim() || getSavedEditToken(config.url, slug);
+    if (editToken) {
+      extraHeaders["X-Edit-Token"] = editToken;
+    }
+  } else if (opts.editToken && opts.editToken.trim()) {
+    extraHeaders["X-Edit-Token"] = opts.editToken.trim();
+  }
+
+  const result = await apiRequest(
+    config,
+    "DELETE",
+    `/api/demos/${encodeURIComponent(slug)}`,
+    undefined,
+    extraHeaders,
+  );
+
+  try {
+    forgetEditToken(config.url, slug);
+  } catch {
+    // Non-fatal
+  }
 
   if (opts.json) {
     console.log(JSON.stringify(result, null, 2));

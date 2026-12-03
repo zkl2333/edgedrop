@@ -32,6 +32,10 @@ export function randomHex(byteLength: number): string {
   return toHex(bytes);
 }
 
+export function generateEditToken(): string {
+  return `dse_${randomHex(32)}`;
+}
+
 export async function hashPassword(password: string): Promise<string> {
   const salt = randomHex(16);
   const digest = await sha256Hex(`${salt}:${password}`);
@@ -49,6 +53,14 @@ export async function verifyPassword(password: string, storedHash: string): Prom
   }
   const actualHex = await sha256Hex(`${salt}:${password}`);
   return timingSafeEqualString(actualHex, expectedHex);
+}
+
+export async function hashEditToken(token: string): Promise<string> {
+  return hashPassword(token);
+}
+
+export async function verifyEditToken(token: string, storedHash: string): Promise<boolean> {
+  return verifyPassword(token, storedHash);
 }
 
 async function hmacSha256Hex(secret: string, message: string): Promise<string> {

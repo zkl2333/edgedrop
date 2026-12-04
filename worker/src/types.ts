@@ -11,6 +11,7 @@ export interface Env {
   MAX_TTL?: string;
   PINNED_SLUGS?: string;
   PUBLIC_UPLOAD?: string;
+  PUBLIC_STATS?: string;
   ANON_PASSCODE?: string;
   ANON_MAX_TTL?: string;
   ANON_MAX_DEMO_BYTES?: string;
@@ -119,6 +120,16 @@ export interface PublishResult {
   warnings: string[];
   ownerType?: "admin" | "anonymous";
   editToken?: string;
+}
+
+export interface PublicStatsSnapshot {
+  totalPublishes: number;
+  activeDemos: number;
+  totalFiles: number;
+  totalBytes: number;
+  storageQuotaBytes: number;
+  cached: boolean;
+  updatedAt: string;
 }
 
 export interface DemoSummary {

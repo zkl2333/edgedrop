@@ -664,7 +664,7 @@ const SHARED_VIEWER_SCRIPT = `
     themeBtn.textContent = getTheme() === "dark" ? "浅色" : "深色";
   }
   try {
-    const saved = localStorage.getItem("demo-share-theme");
+    const saved = localStorage.getItem("edgedrop-theme");
     if (saved === "dark" || saved === "light") document.documentElement.setAttribute("data-theme", saved);
   } catch {}
   syncThemeLabel();
@@ -672,7 +672,7 @@ const SHARED_VIEWER_SCRIPT = `
     themeBtn.addEventListener("click", () => {
       const next = getTheme() === "dark" ? "light" : "dark";
       document.documentElement.setAttribute("data-theme", next);
-      try { localStorage.setItem("demo-share-theme", next); } catch {}
+      try { localStorage.setItem("edgedrop-theme", next); } catch {}
       syncThemeLabel();
     });
   }

@@ -25,8 +25,8 @@ export function FaqSection({ boot }: FaqSectionProps) {
   const items = [
     {
       value: "what-is",
-      q: "demo-share 是什么？",
-      a: "demo-share 是一套 MIT 协议开源的自托管 AI 产物分享站，3 分钟即可部署到你自己的 Cloudflare Workers + R2 与自有域名（Cloudflare 免费额度 $0 起步）。原生自带 Remote MCP、零依赖 CLI、单页 HMAC 密码门禁、Markdown/图片自动阅读器以及国内慢 CDN 体检。",
+      q: "EdgeDrop 是什么？",
+      a: "EdgeDrop 是一套 MIT 协议开源的自托管 AI 产物分享站，3 分钟即可部署到你自己的 Cloudflare Workers + R2 与自有域名（Cloudflare 免费额度 $0 起步）。原生自带 Remote MCP、零依赖 CLI、单页 HMAC 密码门禁、Markdown/图片自动阅读器以及国内慢 CDN 体检。",
     },
     {
       value: "anonymous",
@@ -43,12 +43,12 @@ export function FaqSection({ boot }: FaqSectionProps) {
     {
       value: "privacy",
       q: "发上去的页面别人能看到列表吗？",
-      a: "绝对不会。首页与所有公开路由都不提供已发布列表，/robots.txt 全局禁止搜索引擎索引；匿名发布强制分配随机 8 位短链，管理员列表接口 /api/demos 始终要求 API_TOKEN；同时支持 --password 单页密码门禁与 --ttl 到期自动物理回收（410 Gone）。",
+      a: "绝对不会。首页与公开统计仅展示汇总计数与用量，绝不暴露任何 slug、标题或文件路径，/robots.txt 全局禁止搜索引擎索引；匿名发布强制分配随机 8 位短链，管理员列表接口 /api/demos 始终要求 API_TOKEN；同时支持 --password 单页密码门禁与 --ttl 到期自动物理回收（410 Gone）。",
     },
     {
       value: "self-host",
       q: "怎么 3 分钟部署一套自己的实例？",
-      a: "只需准备 Node.js >= 20、已开通 R2 且托管自有域名的 Cloudflare 账号。克隆 zkl2333/demo-share 后运行一行 npm run setup，交互式向导会自动完成 R2 建桶、匿名/私有模式选择、密钥写入、Worker 部署以及本地 CLI 与 Agent Skill 安装。",
+      a: "只需准备 Node.js >= 20、已开通 R2 且托管自有域名的 Cloudflare 账号。克隆 zkl2333/edgedrop 后运行一行 npm run setup，交互式向导会自动完成 R2 建桶、匿名/私有模式选择、密钥写入、Worker 部署以及本地 CLI 与 Agent Skill 安装。",
     },
   ];
 

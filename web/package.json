@@ -1,6 +1,6 @@
 {
-  "name": "demo-share-web",
-  "version": "0.7.0",
+  "name": "edgedrop-web",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {

@@ -1,20 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Check, Copy, Moon, Sun } from "lucide-react";
-import { AGENTS, DemoShareMark } from "@/components/AgentIcons";
+import { AGENTS, EdgeDropMark } from "@/components/AgentIcons";
 import { FaqSection } from "@/components/FaqSection";
 import { FeaturesSection } from "@/components/FeaturesSection";
 import { InteractiveShowcase } from "@/components/InteractiveShowcase";
+import { type LiveHealthState, StatusStatsStrip } from "@/components/StatusStatsStrip";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { type BootPayload, extractHost, formatBytes, readBootPayload } from "@/lib/boot";
+import {
+  type BootPayload,
+  type PublicStatsSnapshot,
+  extractHost,
+  formatBytes,
+  readBootPayload,
+} from "@/lib/boot";
 import { cn } from "@/lib/utils";
 
 const HERO_WORDS = ["HTML 原型", "交互 Demo", "Markdown", "数据看板", "设计稿", "静态站点"];
-
-type HealthState =
-  | { status: "checking" }
-  | { status: "online"; ms: number }
-  | { status: "offline" };
 
 function copyText(text: string): Promise<void> {
   if (navigator.clipboard && window.isSecureContext) {
@@ -53,7 +55,8 @@ export function App() {
   const [showStickyCta, setShowStickyCta] = useState(false);
   const [heroCopied, setHeroCopied] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [health, setHealth] = useState<HealthState>({ status: "checking" });
+  const [health, setHealth] = useState<LiveHealthState>({ status: "checking" });
+  const [refreshing, setRefreshing] = useState(false);
 
   const heroCtaRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -110,33 +113,86 @@ export function App() {
       });
   }, [boot.copyPrompt, showToast]);
 
-  const probeHealth = useCallback(() => {
-    setHealth({ status: "checking" });
-    const t0 = performance.now();
-    fetch("/health", { cache: "no-store" })
-      .then(async (res) => {
-        const ms = Math.max(1, Math.round(performance.now() - t0));
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = (await res.json()) as Partial<BootPayload>;
-        if (data.limits && data.ttlPolicy && data.publicUpload) {
+  const refreshLiveStatus = useCallback(
+    (initialStatsEnabled?: boolean) => {
+      const wantStats = initialStatsEnabled ?? boot.publicStatsEnabled;
+      setRefreshing(true);
+      setHealth((prev) => (prev.status === "online" ? prev : { status: "checking" }));
+      const endpoint = wantStats ? "/api/stats" : "/health";
+      const t0 = performance.now();
+
+      fetch(endpoint, { cache: "no-store" })
+        .then(async (res) => {
+          const ms = Math.max(1, Math.round(performance.now() - t0));
+          if (endpoint === "/api/stats" && res.status === 404) {
+            const healthT0 = performance.now();
+            const healthRes = await fetch("/health", { cache: "no-store" });
+            const healthMs = Math.max(1, Math.round(performance.now() - healthT0));
+            if (!healthRes.ok) throw new Error(`HTTP ${healthRes.status}`);
+            const healthData = (await healthRes.json()) as Partial<BootPayload>;
+            const nextColo =
+              typeof healthData.colo === "string" && healthData.colo ? healthData.colo : boot.colo;
+            setBoot((prev) => ({
+              ...prev,
+              version: typeof healthData.version === "string" ? healthData.version : prev.version,
+              colo: nextColo,
+              cleanupSchedule:
+                typeof healthData.cleanupSchedule === "string"
+                  ? healthData.cleanupSchedule
+                  : prev.cleanupSchedule,
+              publicStatsEnabled: false,
+              publicStats: null,
+              limits: healthData.limits ?? prev.limits,
+              ttlPolicy: healthData.ttlPolicy ?? prev.ttlPolicy,
+              publicUpload: healthData.publicUpload ?? prev.publicUpload,
+            }));
+            setHealth({ status: "online", ms: healthMs, colo: nextColo });
+            return;
+          }
+
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = (await res.json()) as Partial<BootPayload> & {
+            stats?: PublicStatsSnapshot;
+            statsEnabled?: boolean;
+          };
+          const nextColo = typeof data.colo === "string" && data.colo ? data.colo : boot.colo;
+
           setBoot((prev) => ({
             ...prev,
             version: typeof data.version === "string" ? data.version : prev.version,
+            colo: nextColo,
+            cleanupSchedule:
+              typeof data.cleanupSchedule === "string"
+                ? data.cleanupSchedule
+                : prev.cleanupSchedule,
+            publicStatsEnabled:
+              typeof data.statsEnabled === "boolean"
+                ? data.statsEnabled
+                : typeof data.publicStatsEnabled === "boolean"
+                  ? data.publicStatsEnabled
+                  : prev.publicStatsEnabled,
+            publicStats: data.stats ?? prev.publicStats,
             limits: data.limits ?? prev.limits,
             ttlPolicy: data.ttlPolicy ?? prev.ttlPolicy,
             publicUpload: data.publicUpload ?? prev.publicUpload,
           }));
-        }
-        setHealth({ status: "online", ms });
-      })
-      .catch(() => {
-        setHealth({ status: "offline" });
-      });
-  }, []);
+          setHealth({ status: "online", ms, colo: nextColo });
+        })
+        .catch(() => {
+          setHealth({ status: "offline" });
+        })
+        .finally(() => {
+          setRefreshing(false);
+        });
+    },
+    [boot.colo, boot.publicStatsEnabled],
+  );
 
   useEffect(() => {
-    probeHealth();
-  }, [probeHealth]);
+    refreshLiveStatus(boot.publicStatsEnabled);
+    // Run once on initial mount using SSR boot config
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -164,7 +220,7 @@ export function App() {
     document.documentElement.classList.toggle("dark", nextDark);
     document.documentElement.style.colorScheme = nextDark ? "dark" : "light";
     try {
-      localStorage.setItem("demo-share-theme", nextDark ? "dark" : "light");
+      localStorage.setItem("edgedrop-theme", nextDark ? "dark" : "light");
     } catch {
       // Ignore storage failures
     }
@@ -188,9 +244,9 @@ export function App() {
               className="inline-flex items-center gap-2 text-[15px] font-semibold tracking-tight text-foreground whitespace-nowrap"
             >
               <span className="inline-flex size-5.5 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
-                <DemoShareMark className="size-3.5" />
+                <EdgeDropMark className="size-3.5" />
               </span>
-              <span className={cn(showStickyCta && "hidden sm:inline")}>demo-share</span>
+              <span className={cn(showStickyCta && "hidden sm:inline")}>EdgeDrop</span>
             </a>
 
             <Button
@@ -220,9 +276,9 @@ export function App() {
 
             <button
               type="button"
-              onClick={probeHealth}
-              title="点击复测 /health 延迟"
-              className="inline-flex items-center gap-1.5 font-mono text-xs text-muted-foreground transition-colors hover:text-foreground cursor-pointer whitespace-nowrap"
+              onClick={() => refreshLiveStatus()}
+              title="点击复测边缘节点延迟"
+              className="inline-flex items-center gap-1.5 font-mono text-xs tabular-nums text-muted-foreground transition-colors hover:text-foreground cursor-pointer whitespace-nowrap"
             >
               <span
                 className={cn(
@@ -234,7 +290,7 @@ export function App() {
               />
               <span>
                 {health.status === "online"
-                  ? `Online · ${health.ms}ms`
+                  ? `${health.colo} · ${health.ms}ms`
                   : health.status === "checking"
                     ? "ping…"
                     : "offline"}
@@ -242,7 +298,7 @@ export function App() {
             </button>
 
             <a
-              href="https://github.com/zkl2333/demo-share"
+              href="https://github.com/zkl2333/edgedrop"
               target="_blank"
               rel="noopener noreferrer"
               className="text-[13px] text-muted-foreground transition-colors hover:text-foreground whitespace-nowrap"
@@ -341,6 +397,14 @@ export function App() {
           </div>
         </section>
 
+        {/* 2.5 Live Edge Status & Public Aggregate Stats Strip */}
+        <StatusStatsStrip
+          boot={boot}
+          health={health}
+          refreshing={refreshing}
+          onRefresh={() => refreshLiveStatus()}
+        />
+
         {/* 3. Signature Interactive Showcase */}
         <InteractiveShowcase host={host} />
 
@@ -381,7 +445,7 @@ export function App() {
                 </Button>
 
                 <a
-                  href="https://github.com/zkl2333/demo-share"
+                  href="https://github.com/zkl2333/edgedrop"
                   target="_blank"
                   rel="noopener noreferrer"
                   className={cn(buttonVariants({ variant: "outline", size: "lg" }), "h-10 rounded-full px-5")}
@@ -396,16 +460,21 @@ export function App() {
 
         {/* 7. Minimal Footer */}
         <footer className="mt-16 sm:mt-24 flex flex-wrap items-center justify-between gap-4 border-t border-border py-7 pb-12 text-[13px] text-muted-foreground">
-          <span>demo-share v{boot.version} · MIT License</span>
+          <span>EdgeDrop v{boot.version} · MIT License</span>
           <div className="flex items-center gap-4">
             <a href="/llms.txt" className="transition-colors hover:text-foreground">
               /llms.txt
             </a>
+            {boot.publicStatsEnabled && (
+              <a href="/api/stats" className="transition-colors hover:text-foreground">
+                /api/stats
+              </a>
+            )}
             <a href="/health" className="transition-colors hover:text-foreground">
               /health
             </a>
             <a
-              href="https://github.com/zkl2333/demo-share"
+              href="https://github.com/zkl2333/edgedrop"
               target="_blank"
               rel="noopener noreferrer"
               className="transition-colors hover:text-foreground"

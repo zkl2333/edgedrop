@@ -248,13 +248,13 @@ export function InteractiveShowcase({ host }: InteractiveShowcaseProps) {
                   <p>
                     静态产物统一经由{" "}
                     <code className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11.5px] text-foreground">
-                      demo-share check
+                      edgedrop check
                     </code>{" "}
                     体检慢外链后推送至边缘节点，访问时自动剥离不安全标签。
                   </p>
 
                   <div className="rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 font-mono text-[11.5px] text-foreground">
-                    <span className="text-muted-foreground">$</span> demo-share ./review.md --ttl
+                    <span className="text-muted-foreground">$</span> edgedrop ./review.md --ttl
                     7d
                   </div>
 

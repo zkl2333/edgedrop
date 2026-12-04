@@ -15,11 +15,11 @@ const WEB_DIR = path.join(REPO_ROOT, "web");
 const WORKER_DIR = path.join(REPO_ROOT, "worker");
 const EXAMPLE_TOML_PATH = path.join(WORKER_DIR, "wrangler.example.toml");
 const WRANGLER_TOML_PATH = path.join(WORKER_DIR, "wrangler.toml");
-const CLI_ENTRY_PATH = path.join(REPO_ROOT, "cli", "demo-share.mjs");
-const SKILL_SRC_PATH = path.join(REPO_ROOT, "skills", "demo-share", "SKILL.md");
+const CLI_ENTRY_PATH = path.join(REPO_ROOT, "cli", "edgedrop.mjs");
+const SKILL_SRC_PATH = path.join(REPO_ROOT, "skills", "edgedrop", "SKILL.md");
 
 function printHelp() {
-  console.log(`demo-share setup - Interactive Cloudflare Workers + R2 bootstrap
+  console.log(`EdgeDrop setup - Interactive Cloudflare Workers + R2 bootstrap
 
 Usage:
   npm run setup [-- options]
@@ -28,13 +28,13 @@ Usage:
 Options:
   --dry-run                        Preview all planned actions without touching files or Cloudflare
   -y, --yes                        Accept defaults without prompting (useful with --dry-run or flags)
-  --domain <host>                  Custom subdomain (e.g. demo.example.com)
-  --bucket <name>                  Cloudflare R2 bucket name (default: demo-share)
-  --worker <name>                  Cloudflare Worker name (default: demo-share)
+  --domain <host>                  Custom subdomain (e.g. drop.example.com)
+  --bucket <name>                  Cloudflare R2 bucket name (default: edgedrop)
+  --worker <name>                  Cloudflare Worker name (default: edgedrop)
   --public-upload <anonymous|off>  Access mode: anonymous try-out (24h TTL) or private admin-only (default: anonymous)
   --passcode <code>                Optional shared passcode for anonymous mode (uploaded via wrangler secret put ANON_PASSCODE)
-  --skip-cli                       Do not install ~/.local/bin/demo-share symlink
-  --skip-skill                     Do not install ~/.agents/skills/demo-share/SKILL.md
+  --skip-cli                       Do not install ~/.local/bin/edgedrop symlink
+  --skip-skill                     Do not install ~/.agents/skills/edgedrop/SKILL.md
   -h, --help                       Show this help message`);
 }
 
@@ -123,7 +123,12 @@ function renderWranglerToml({ workerName, domain, bucketName, publicUpload }) {
   const template = fs.readFileSync(EXAMPLE_TOML_PATH, "utf8");
   const lines = template
     .split("\n")
-    .filter((line) => !line.startsWith("# Copy this file") && !line.startsWith("# worker/wrangler.toml is gitignored") && !line.startsWith("# Replace demo.example.com"));
+    .filter(
+      (line) =>
+        !line.startsWith("# Copy this file") &&
+        !line.startsWith("# worker/wrangler.toml is gitignored") &&
+        !line.startsWith("# Replace drop.example.com"),
+    );
 
   let rendered = lines.join("\n").trimStart();
   rendered = rendered.replace(/^name\s*=\s*"[^"]*"/m, `name = "${workerName}"`);
@@ -184,14 +189,14 @@ async function main() {
 
   const interactive = !opts.yes && !opts.dryRun && Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const userHome = resolveUserHome();
-  const configDir = path.join(userHome, ".config", "demo-share");
+  const configDir = path.join(userHome, ".config", "edgedrop");
   const configPath = path.join(configDir, "config.json");
   const localBinDir = path.join(userHome, ".local", "bin");
-  const cliSymlinkPath = path.join(localBinDir, "demo-share");
-  const skillDestDir = path.join(userHome, ".agents", "skills", "demo-share");
+  const cliSymlinkPath = path.join(localBinDir, "edgedrop");
+  const skillDestDir = path.join(userHome, ".agents", "skills", "edgedrop");
   const skillDestPath = path.join(skillDestDir, "SKILL.md");
 
-  console.log("=== demo-share Setup ===");
+  console.log("=== EdgeDrop Setup ===");
   if (opts.dryRun) {
     console.log("[dry-run] Preview mode enabled: no files will be modified and no Cloudflare calls will run.\n");
   }
@@ -210,24 +215,24 @@ async function main() {
       while (!domain || !validateDomain(domain)) {
         const input = await promptInput(
           rl,
-          "Custom subdomain on your Cloudflare zone (e.g. demo.example.com)",
-          opts.dryRun ? "demo.example.com" : domain,
+          "Custom subdomain on your Cloudflare zone (e.g. drop.example.com)",
+          opts.dryRun ? "drop.example.com" : domain,
         );
         domain = normalizeDomain(input);
         if (!validateDomain(domain)) {
-          console.error("  Please enter a valid domain name such as demo.example.com.");
+          console.error("  Please enter a valid domain name such as drop.example.com.");
         }
       }
 
       while (!bucketName || !validateBucketName(bucketName)) {
-        bucketName = (await promptInput(rl, "Cloudflare R2 bucket name", bucketName || "demo-share")).toLowerCase();
+        bucketName = (await promptInput(rl, "Cloudflare R2 bucket name", bucketName || "edgedrop")).toLowerCase();
         if (!validateBucketName(bucketName)) {
           console.error("  Bucket name must be 3-63 chars of lowercase letters, digits, and hyphens.");
         }
       }
 
       while (!workerName || !validateWorkerName(workerName)) {
-        workerName = (await promptInput(rl, "Cloudflare Worker name", workerName || "demo-share")).toLowerCase();
+        workerName = (await promptInput(rl, "Cloudflare Worker name", workerName || "edgedrop")).toLowerCase();
         if (!validateWorkerName(workerName)) {
           console.error("  Worker name must be 1-63 chars of lowercase letters, digits, and hyphens.");
         }
@@ -264,9 +269,9 @@ async function main() {
       rl.close();
     }
   } else {
-    domain = domain || "demo.example.com";
-    bucketName = bucketName || "demo-share";
-    workerName = workerName || "demo-share";
+    domain = domain || "drop.example.com";
+    bucketName = bucketName || "edgedrop";
+    workerName = workerName || "edgedrop";
     publicUpload = publicUpload || "anonymous";
 
     if (!opts.dryRun && !opts.domain) {
@@ -443,7 +448,7 @@ async function main() {
     console.log(`  Installed CLI symlink: ${cliSymlinkPath} -> ${CLI_ENTRY_PATH}`);
     const pathEntries = (process.env.PATH || "").split(path.delimiter);
     if (!pathEntries.includes(localBinDir)) {
-      console.log(`  Note: add ${localBinDir} to your PATH to invoke \`demo-share\` directly.`);
+      console.log(`  Note: add ${localBinDir} to your PATH to invoke \`edgedrop\` directly.`);
     }
   } else {
     console.log("  Skipped CLI symlink installation.");
@@ -463,15 +468,16 @@ async function main() {
   console.log("\n=== Setup Complete! ===");
   console.log(`Service URL : ${serviceUrl}`);
   console.log(`Health check: ${serviceUrl}/health`);
+  console.log(`Public stats: ${serviceUrl}/api/stats`);
   console.log(`Local config: ${configPath}`);
   console.log("\nTry publishing the built-in example:");
-  console.log("  demo-share ./examples/hello.html --slug hello --title \"Hello demo-share\"");
+  console.log('  edgedrop ./examples/hello.html --slug hello --title "Hello EdgeDrop"');
   console.log("\nRemote MCP configuration (replace <YOUR_API_TOKEN> from your local config file):");
   console.log(
     JSON.stringify(
       {
         mcpServers: {
-          "demo-share": {
+          edgedrop: {
             type: "http",
             url: `${serviceUrl}/mcp`,
             headers: {

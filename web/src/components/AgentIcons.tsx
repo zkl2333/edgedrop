@@ -1,4 +1,4 @@
-export function DemoShareMark({ className = "size-3.5" }: { className?: string }) {
+export function EdgeDropMark({ className = "size-3.5" }: { className?: string }) {
   return (
     <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
       <path

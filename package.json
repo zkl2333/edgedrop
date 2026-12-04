@@ -1,14 +1,14 @@
 {
-  "name": "demo-share",
-  "version": "0.7.0",
-  "description": "Self-hosted AI HTML demo & static artifact publisher on Cloudflare Workers + R2 with Remote MCP, zero-dep CLI, and Agent Skill",
+  "name": "edgedrop",
+  "version": "1.0.0",
+  "description": "EdgeDrop — self-hosted AI artifact & HTML demo publisher on Cloudflare Workers + R2 with Remote MCP, zero-dep CLI, and Agent Skill",
   "type": "module",
   "license": "MIT",
   "engines": {
     "node": ">=20"
   },
   "bin": {
-    "demo-share": "./cli/demo-share.mjs"
+    "edgedrop": "./cli/edgedrop.mjs"
   },
   "scripts": {
     "setup": "node scripts/setup.mjs",
@@ -20,13 +20,14 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/zkl2333/demo-share.git"
+    "url": "https://github.com/zkl2333/edgedrop.git"
   },
-  "homepage": "https://github.com/zkl2333/demo-share#readme",
+  "homepage": "https://github.com/zkl2333/edgedrop#readme",
   "bugs": {
-    "url": "https://github.com/zkl2333/demo-share/issues"
+    "url": "https://github.com/zkl2333/edgedrop/issues"
   },
   "keywords": [
+    "edgedrop",
     "cloudflare-workers",
     "cloudflare-r2",
     "mcp",

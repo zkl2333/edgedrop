@@ -11,8 +11,8 @@ import type {
   UploadLimits,
 } from "./types";
 
-export const SERVICE_NAME = "demo-share";
-export const SERVICE_VERSION = "0.7.0";
+export const SERVICE_NAME = "edgedrop";
+export const SERVICE_VERSION = "1.0.0";
 
 export class ValidationError extends Error {
   readonly status: number;
@@ -298,15 +298,26 @@ export function getPublicUploadSummary(policy: PublicUploadPolicy): PublicUpload
   };
 }
 
+export function isPublicStatsEnabled(env: Env): boolean {
+  if (env.PUBLIC_STATS === undefined || env.PUBLIC_STATS === null) return true;
+  const trimmed = env.PUBLIC_STATS.trim().toLowerCase();
+  if (trimmed === "false" || trimmed === "0" || trimmed === "no" || trimmed === "off") {
+    return false;
+  }
+  return true;
+}
+
 export function getInstanceSummaries(env: Env): {
   limits: UploadLimits;
   ttlPolicy: TtlPolicySummary;
   publicUpload: PublicUploadSummary;
+  publicStatsEnabled: boolean;
 } {
   return {
     limits: getUploadLimits(env),
     ttlPolicy: getTtlPolicySummary(getTtlPolicy(env)),
     publicUpload: getPublicUploadSummary(getPublicUploadPolicy(env)),
+    publicStatsEnabled: isPublicStatsEnabled(env),
   };
 }
 

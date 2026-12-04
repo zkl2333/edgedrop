@@ -87,14 +87,14 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
   }
 
   const anonMcpSnippet = JSON.stringify(
-    { mcpServers: { "demo-share": anonMcpConfig } },
+    { mcpServers: { edgedrop: anonMcpConfig } },
     null,
     2,
   );
   const adminMcpSnippet = JSON.stringify(
     {
       mcpServers: {
-        "demo-share": {
+        edgedrop: {
           type: "http",
           url: `${cleanOrigin}/mcp`,
           headers: { Authorization: "Bearer <YOUR_API_TOKEN>" },
@@ -109,28 +109,28 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
     ...(isAnon
       ? [
           "# 免 Token 匿名发布（自动保存 editToken 至本地，支持原地更新与删除）",
-          `demo-share ./prototype.html --url ${cleanOrigin}${boot.publicUpload.requiresPasscode ? " --passcode <PASSCODE>" : ""}`,
-          `demo-share ./prototype.html --url ${cleanOrigin} --slug <returned-slug>`,
-          `demo-share delete <returned-slug> --url ${cleanOrigin}`,
+          `edgedrop ./prototype.html --url ${cleanOrigin}${boot.publicUpload.requiresPasscode ? " --passcode <PASSCODE>" : ""}`,
+          `edgedrop ./prototype.html --url ${cleanOrigin} --slug <returned-slug>`,
+          `edgedrop delete <returned-slug> --url ${cleanOrigin}`,
           "",
         ]
       : []),
     "# 管理员发布（单文件 HTML / 静态构建目录 / Markdown / 图片）",
-    'demo-share ./prototype.html --slug my-proto --title "交互原型"',
-    "demo-share ./dist --slug app-v1 --entry index.html",
-    'demo-share ./report.md --title "评审纪要"',
-    "demo-share ./mockup.png --ttl 7d",
+    'edgedrop ./prototype.html --slug my-proto --title "交互原型"',
+    "edgedrop ./dist --slug app-v1 --entry index.html",
+    'edgedrop ./report.md --title "评审纪要"',
+    "edgedrop ./mockup.png --ttl 7d",
     "",
     "# 慢 CDN 检查 / 密码门禁 / 列表管理",
-    "demo-share check ./dist",
-    'demo-share ./secret.html --slug client-view --password "8888" --ttl 7d',
-    "demo-share list --json",
-    "demo-share delete my-proto",
+    "edgedrop check ./dist",
+    'edgedrop ./secret.html --slug client-view --password "8888" --ttl 7d',
+    "edgedrop list --json",
+    "edgedrop delete my-proto",
   ].join("\n");
 
   const skillSnippet = [
     "# 安装全局 Agent Skill（兼容 Claude Code / Cursor / Codex / Antigravity / Gemini CLI）",
-    "npx skills add zkl2333/demo-share --skill demo-share -g",
+    "npx skills add zkl2333/edgedrop --skill edgedrop -g",
     "",
     "# 安装后，Coding Agent 会自动先运行 slow CDN 检查再发布到你的实例。",
   ].join("\n");
@@ -487,7 +487,7 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
                     <div className="text-foreground/90">
                       克隆仓库：
                       <code className="ml-1 rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
-                        git clone https://github.com/zkl2333/demo-share.git
+                        git clone https://github.com/zkl2333/edgedrop.git
                       </code>
                     </div>
                   </div>
@@ -512,7 +512,7 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
                     <div className="text-foreground/90">
                       国内秒开体检：发布前跑{" "}
                       <code className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
-                        demo-share check
+                        edgedrop check
                       </code>{" "}
                       自动拦截{" "}
                       <code className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
@@ -526,8 +526,8 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
 
               <TellYourAgentBox
                 quotes={[
-                  "“克隆 demo-share 并引导我运行 npm run setup”",
-                  "“发布 dist 目录前先用 demo-share check 体检外链”",
+                  "“克隆 EdgeDrop 并引导我运行 npm run setup”",
+                  "“发布 dist 目录前先用 edgedrop check 体检外链”",
                 ]}
                 onCopy={onCopy}
               />

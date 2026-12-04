@@ -33,7 +33,7 @@ export function randomHex(byteLength: number): string {
 }
 
 export function generateEditToken(): string {
-  return `dse_${randomHex(32)}`;
+  return `ede_${randomHex(32)}`;
 }
 
 export async function hashPassword(password: string): Promise<string> {
@@ -83,7 +83,7 @@ export async function signUnlockCookie(
 ): Promise<{ value: string; maxAge: number }> {
   const safeTtl = Math.max(60, Math.floor(ttlSeconds));
   const exp = Math.floor(Date.now() / 1000) + safeTtl;
-  const payload = `demo-share-cookie:v1|${slug}|${passwordHash}|${exp}`;
+  const payload = `edgedrop-cookie:v1|${slug}|${passwordHash}|${exp}`;
   const sig = await hmacSha256Hex(apiToken, payload);
   return {
     value: `v1.${exp}.${sig}`,
@@ -106,7 +106,7 @@ export async function verifyUnlockCookie(
   if (!Number.isFinite(exp) || !sig || exp <= Math.floor(Date.now() / 1000)) {
     return false;
   }
-  const payload = `demo-share-cookie:v1|${slug}|${passwordHash}|${exp}`;
+  const payload = `edgedrop-cookie:v1|${slug}|${passwordHash}|${exp}`;
   const expectedSig = await hmacSha256Hex(apiToken, payload);
   return timingSafeEqualString(sig, expectedSig);
 }

@@ -14,6 +14,11 @@ import {
   renderUnlockPage,
 } from "./pages";
 import {
+  CLEANUP_SCHEDULE_LABEL,
+  extractRequestColo,
+  getPublicStatsSnapshot,
+} from "./stats";
+import {
   cleanupExpiredDemos,
   deleteDemo,
   getDemoFile,
@@ -145,7 +150,7 @@ async function handleUnlockPost(request: Request, env: Env, slug: string): Promi
     headers: {
       Location: redirectTarget,
       "Cache-Control": "private, no-store",
-      "Set-Cookie": `demo_auth_${slug}=${signed.value}; HttpOnly; Secure; SameSite=Lax; Path=/${slug}/; Max-Age=${signed.maxAge}`,
+      "Set-Cookie": `ed_auth_${slug}=${signed.value}; HttpOnly; Secure; SameSite=Lax; Path=/${slug}/; Max-Age=${signed.maxAge}`,
     },
   });
 }
@@ -166,7 +171,7 @@ async function handlePublicDemoGet(
     const cached = await cache.match(cacheKey);
     if (cached) {
       const hitHeaders = new Headers(cached.headers);
-      hitHeaders.set("X-Demo-Cache", "HIT");
+      hitHeaders.set("X-EdgeDrop-Cache", "HIT");
       if (request.method === "HEAD") {
         return new Response(null, { status: cached.status, headers: hitHeaders });
       }
@@ -177,20 +182,20 @@ async function handlePublicDemoGet(
   const meta = await getDemoMeta(env, slug);
   if (!meta) {
     return htmlResponse(renderNotFoundPage(`/${slug}/${rawSubPath}`), 404, {
-      "X-Demo-Cache": "BYPASS",
+      "X-EdgeDrop-Cache": "BYPASS",
     });
   }
   if (meta.expiresAt && Date.now() > Date.parse(meta.expiresAt)) {
     return htmlResponse(renderExpiredPage(slug, meta.expiresAt), 410, {
       "Cache-Control": "no-store",
-      "X-Demo-Cache": "BYPASS",
+      "X-EdgeDrop-Cache": "BYPASS",
     });
   }
 
   // Password gate (never cached in Edge Cache)
   if (meta.passwordHash) {
     const cookies = parseCookies(request.headers.get("Cookie"));
-    const cookieVal = cookies[`demo_auth_${slug}`];
+    const cookieVal = cookies[`ed_auth_${slug}`];
     const unlocked = cookieVal
       ? await verifyUnlockCookie(env.API_TOKEN, slug, meta.passwordHash, cookieVal)
       : false;
@@ -205,7 +210,7 @@ async function handlePublicDemoGet(
         401,
         {
           "Cache-Control": "private, no-store",
-          "X-Demo-Cache": "BYPASS",
+          "X-EdgeDrop-Cache": "BYPASS",
         },
       );
     }
@@ -248,7 +253,7 @@ async function handlePublicDemoGet(
     : await headDemoFile(env, slug, relPath);
   if (!obj) {
     return htmlResponse(renderNotFoundPage(`/${slug}/${relPath}`), 404, {
-      "X-Demo-Cache": "BYPASS",
+      "X-EdgeDrop-Cache": "BYPASS",
     });
   }
 
@@ -280,7 +285,7 @@ async function handlePublicDemoGet(
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Cache-Control": cacheControl,
-    "X-Demo-Cache": isCacheable ? "MISS" : "BYPASS",
+    "X-EdgeDrop-Cache": isCacheable ? "MISS" : "BYPASS",
   });
   if (!viewerKind && obj.httpEtag) {
     headers.set("ETag", obj.httpEtag);
@@ -336,11 +341,15 @@ export default {
     }
 
     if (pathname === "/health" && (request.method === "GET" || request.method === "HEAD")) {
-      const { limits, ttlPolicy, publicUpload } = getInstanceSummaries(env);
-      return jsonResponse({
+      const { limits, ttlPolicy, publicUpload, publicStatsEnabled } = getInstanceSummaries(env);
+      const res = jsonResponse({
         ok: true,
         service: SERVICE_NAME,
         version: SERVICE_VERSION,
+        status: "operational",
+        colo: extractRequestColo(request),
+        cleanupSchedule: CLEANUP_SCHEDULE_LABEL,
+        publicStatsEnabled,
         limits: {
           maxDemoBytes: limits.maxDemoBytes,
           maxFileBytes: limits.maxFileBytes,
@@ -350,25 +359,50 @@ export default {
         ttlPolicy,
         publicUpload,
       });
+      return request.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
+    }
+
+    if (pathname === "/api/stats" && (request.method === "GET" || request.method === "HEAD")) {
+      const { publicStatsEnabled } = getInstanceSummaries(env);
+      if (!publicStatsEnabled) {
+        return jsonResponse({ ok: false, error: "Public stats disabled on this instance" }, 404);
+      }
+      const stats = await getPublicStatsSnapshot(env, ctx);
+      const res = jsonResponse({
+        ok: true,
+        service: SERVICE_NAME,
+        version: SERVICE_VERSION,
+        status: "operational",
+        colo: extractRequestColo(request),
+        cleanupSchedule: CLEANUP_SCHEDULE_LABEL,
+        statsEnabled: true,
+        stats,
+      });
+      return request.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
     }
 
     if (pathname === "/llms.txt" && (request.method === "GET" || request.method === "HEAD")) {
-      const { limits, ttlPolicy, publicUpload } = getInstanceSummaries(env);
-      const md = renderLlmsTxt(origin, limits, ttlPolicy, publicUpload);
+      const { limits, ttlPolicy, publicUpload, publicStatsEnabled } = getInstanceSummaries(env);
+      const md = renderLlmsTxt(origin, limits, ttlPolicy, publicUpload, publicStatsEnabled);
       const res = markdownResponse(md, 200);
       return request.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
     }
 
     if (pathname === "/" && (request.method === "GET" || request.method === "HEAD")) {
-      const { limits, ttlPolicy, publicUpload } = getInstanceSummaries(env);
+      const { limits, ttlPolicy, publicUpload, publicStatsEnabled } = getInstanceSummaries(env);
       if (prefersMarkdown(request.headers.get("Accept"))) {
-        const res = markdownResponse(renderLlmsTxt(origin, limits, ttlPolicy, publicUpload), 200, {
-          Vary: "Accept",
-        });
+        const res = markdownResponse(
+          renderLlmsTxt(origin, limits, ttlPolicy, publicUpload, publicStatsEnabled),
+          200,
+          { Vary: "Accept" },
+        );
         return request.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
       }
 
-      const assetRes = await env.ASSETS.fetch(new Request(new URL("/index.html", request.url), { method: "GET" }));
+      const [assetRes, publicStats] = await Promise.all([
+        env.ASSETS.fetch(new Request(new URL("/index.html", request.url), { method: "GET" })),
+        publicStatsEnabled ? getPublicStatsSnapshot(env, ctx).catch(() => null) : Promise.resolve(null),
+      ]);
       if (!assetRes.ok) {
         return htmlResponse("Homepage bundle not found", 500);
       }
@@ -377,6 +411,10 @@ export default {
       const bootPayload = {
         origin: origin.replace(/\/+$/, ""),
         version: SERVICE_VERSION,
+        colo: extractRequestColo(request),
+        cleanupSchedule: CLEANUP_SCHEDULE_LABEL,
+        publicStatsEnabled,
+        publicStats,
         limits: {
           maxDemoBytes: limits.maxDemoBytes,
           maxFileBytes: limits.maxFileBytes,
@@ -387,9 +425,9 @@ export default {
         publicUpload,
         copyPrompt: buildCopyForAiPrompt(origin, publicUpload),
       };
-      const bootScript = `<script id="__DEMO_SHARE_BOOT__" type="application/json">${safeJsonForScript(bootPayload)}</script>`;
-      const injectedHtml = rawHtml.includes("<!--__DEMO_SHARE_BOOT__-->")
-        ? rawHtml.replace("<!--__DEMO_SHARE_BOOT__-->", bootScript)
+      const bootScript = `<script id="__EDGEDROP_BOOT__" type="application/json">${safeJsonForScript(bootPayload)}</script>`;
+      const injectedHtml = rawHtml.includes("<!--__EDGEDROP_BOOT__-->")
+        ? rawHtml.replace("<!--__EDGEDROP_BOOT__-->", bootScript)
         : rawHtml.replace("</head>", `${bootScript}\n</head>`);
 
       const res = htmlResponse(injectedHtml, 200, {
@@ -577,7 +615,7 @@ export default {
     ctx.waitUntil(
       cleanupExpiredDemos(env).then((result) => {
         console.log(
-          `[demo-share] scheduled cleanup (${controller.cron}): scanned=${result.scannedDemos} expired=${result.expiredSlugs.length} deletedObjects=${result.deletedObjects}`,
+          `[edgedrop] scheduled cleanup (${controller.cron}): scanned=${result.scannedDemos} expired=${result.expiredSlugs.length} deletedObjects=${result.deletedObjects}`,
         );
       }),
     );

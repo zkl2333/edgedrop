@@ -1,5 +1,6 @@
 import { purgeDemoCache } from "./cache";
 import { generateEditToken, hashEditToken, hashPassword, verifyEditToken } from "./crypto";
+import { incrementPublishCounter, purgePublicStatsCache } from "./stats";
 import type {
   AuthActor,
   CleanupResult,
@@ -425,9 +426,13 @@ export async function publishDemo(
     httpMetadata: { contentType: "application/json; charset=utf-8" },
   });
 
-  // Synchronously purge edge cache for old + new URLs in this POP
+  // Synchronously purge edge cache for old + new URLs in this POP and update stats
   const pathsToPurge = collectDemoPaths(existingMeta, [entry, ...prepared.map((f) => f.path), ...staleRelPaths]);
-  await purgeDemoCache(origin, slug, pathsToPurge);
+  await Promise.all([
+    purgeDemoCache(origin, slug, pathsToPurge),
+    incrementPublishCounter(env, nowIso),
+    purgePublicStatsCache(),
+  ]);
 
   const cleanOrigin = origin.replace(/\/+$/, "");
   const result: PublishResult = {
@@ -523,7 +528,10 @@ export async function deleteDemo(
   const keyFilePaths = keys
     .filter((k) => k.startsWith(filesPrefix))
     .map((k) => k.slice(filesPrefix.length));
-  await purgeDemoCache(origin, slug, collectDemoPaths(existingMeta, keyFilePaths));
+  await Promise.all([
+    purgeDemoCache(origin, slug, collectDemoPaths(existingMeta, keyFilePaths)),
+    purgePublicStatsCache(),
+  ]);
 
   return {
     ok: true,
@@ -585,6 +593,9 @@ export async function cleanupExpiredDemos(
   }
 
   expiredSlugs.sort();
+  if (deletedObjects > 0) {
+    await purgePublicStatsCache();
+  }
   return {
     ok: true,
     scannedDemos: metaKeys.length,

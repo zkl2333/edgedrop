@@ -38,15 +38,15 @@ const TEXT_EXTENSIONS = new Set([
 ]);
 
 function printHelp() {
-  console.log(`demo-share - Publish HTML, Markdown, images, or static dirs to Cloudflare Workers + R2
+  console.log(`edgedrop - Publish HTML, Markdown, images, or static dirs to Cloudflare Workers + R2
 
 Usage:
-  demo-share <file | dir> [options]
-  demo-share publish <file | dir> [options]
-  demo-share list [--url <baseUrl>] [--json]
-  demo-share delete <slug> [options]
-  demo-share check <file.html | dir> [--json]
-  demo-share --help
+  edgedrop <file | dir> [options]
+  edgedrop publish <file | dir> [options]
+  edgedrop list [--url <baseUrl>] [--json]
+  edgedrop delete <slug> [options]
+  edgedrop check <file.html | dir> [--json]
+  edgedrop --help
 
 Supported Single Files:
   .html / .htm                        Mapped to index.html and served directly
@@ -55,31 +55,31 @@ Supported Single Files:
                                       Preserves filename; auto-renders canvas (?raw=1 for raw image)
 
 Publish / Delete Options:
-  --url <baseUrl>        Target demo-share service URL (enables tokenless anonymous publish without config.json)
+  --url <baseUrl>        Target EdgeDrop service URL (enables tokenless anonymous publish without config.json)
   --slug <slug>          Custom URL slug (admin) or existing anonymous slug to update in place with editToken
-  --edit-token <token>   Scoped editToken for updating/deleting an anonymous demo (auto-loaded from edit-tokens.json if saved)
-  --passcode <code>      Optional anonymous upload passcode (or env DEMO_SHARE_PASSCODE)
+  --edit-token <token>   Scoped editToken for updating/deleting an anonymous drop (auto-loaded from edit-tokens.json if saved)
+  --passcode <code>      Optional anonymous upload passcode (or env EDGEDROP_PASSCODE)
   --title <title>        Human-readable title
   --entry <file>         Entry file path inside directory (default: index.html)
   --ttl <duration>       Expiration time (e.g. 2s, 30m, 24h, 7d, 30d, never; anonymous mode caps at ANON_MAX_TTL, default 24h)
-  --password <pw>        Protect demo with a password
+  --password <pw>        Protect page with a password
   --clear-password       Remove password protection when updating an existing slug
   --json                 Output raw JSON response
 
 Examples:
-  demo-share ./prototype.html --url https://demo.example.com
-  demo-share ./report.md --title "Design Review"
-  demo-share ./mockup.png --ttl 7d
-  demo-share ./prototype.html --url https://demo.example.com --slug <returned-slug>
-  demo-share delete <returned-slug> --url https://demo.example.com
+  edgedrop ./prototype.html --url https://drop.example.com
+  edgedrop ./report.md --title "Design Review"
+  edgedrop ./mockup.png --ttl 7d
+  edgedrop ./prototype.html --url https://drop.example.com --slug <returned-slug>
+  edgedrop delete <returned-slug> --url https://drop.example.com
 
 Configuration priority:
   1. CLI flags: --url, --edit-token, --passcode
-  2. Environment variables: DEMO_SHARE_URL, DEMO_SHARE_TOKEN, DEMO_SHARE_PASSCODE
-  3. Config file in DEMO_SHARE_CONFIG
-  4. ~/.config/demo-share/config.json (via os.homedir())
-  5. Fallback: <userInfo.homedir>/.config/demo-share/config.json (for isolated HOME)
-  * Anonymous editTokens are automatically saved to ~/.config/demo-share/edit-tokens.json (0600)`);
+  2. Environment variables: EDGEDROP_URL, EDGEDROP_TOKEN, EDGEDROP_PASSCODE
+  3. Config file in EDGEDROP_CONFIG
+  4. ~/.config/edgedrop/config.json (via os.homedir())
+  5. Fallback: <userInfo.homedir>/.config/edgedrop/config.json (for isolated HOME)
+  * Anonymous editTokens are automatically saved to ~/.config/edgedrop/edit-tokens.json (0600)`);
 }
 
 function getFallbackHome() {
@@ -95,16 +95,16 @@ function getFallbackHome() {
 }
 
 function getConfigPath() {
-  if (process.env.DEMO_SHARE_CONFIG) {
-    return process.env.DEMO_SHARE_CONFIG;
+  if (process.env.EDGEDROP_CONFIG) {
+    return process.env.EDGEDROP_CONFIG;
   }
-  const primary = path.join(os.homedir(), ".config", "demo-share", "config.json");
+  const primary = path.join(os.homedir(), ".config", "edgedrop", "config.json");
   if (fs.existsSync(primary)) {
     return primary;
   }
   const userHome = getFallbackHome();
   if (userHome) {
-    const fallback = path.join(userHome, ".config", "demo-share", "config.json");
+    const fallback = path.join(userHome, ".config", "edgedrop", "config.json");
     if (fs.existsSync(fallback)) {
       return fallback;
     }
@@ -113,20 +113,20 @@ function getConfigPath() {
 }
 
 function getEditTokensPath() {
-  if (process.env.DEMO_SHARE_EDIT_TOKENS) {
-    return process.env.DEMO_SHARE_EDIT_TOKENS;
+  if (process.env.EDGEDROP_EDIT_TOKENS) {
+    return process.env.EDGEDROP_EDIT_TOKENS;
   }
-  const primary = path.join(os.homedir(), ".config", "demo-share", "edit-tokens.json");
+  const primary = path.join(os.homedir(), ".config", "edgedrop", "edit-tokens.json");
   if (fs.existsSync(primary)) {
     return primary;
   }
   const userHome = getFallbackHome();
   if (userHome) {
-    const fallback = path.join(userHome, ".config", "demo-share", "edit-tokens.json");
+    const fallback = path.join(userHome, ".config", "edgedrop", "edit-tokens.json");
     if (fs.existsSync(fallback)) {
       return fallback;
     }
-    const fallbackCfg = path.join(userHome, ".config", "demo-share", "config.json");
+    const fallbackCfg = path.join(userHome, ".config", "edgedrop", "config.json");
     if (fs.existsSync(fallbackCfg) && !fs.existsSync(path.dirname(primary))) {
       return fallback;
     }
@@ -217,31 +217,31 @@ function loadConfig(opts = {}, { requireToken = false } = {}) {
     }
   }
   const fileUrl = (fileCfg.url || "").trim().replace(/\/+$/, "");
-  const envUrl = (process.env.DEMO_SHARE_URL || "").trim().replace(/\/+$/, "");
+  const envUrl = (process.env.EDGEDROP_URL || "").trim().replace(/\/+$/, "");
   const cliUrl = (opts.url || "").trim().replace(/\/+$/, "");
   const url = cliUrl || envUrl || fileUrl;
 
   if (!url) {
     throw new Error(
-      `Missing service URL. Pass --url <baseUrl>, set DEMO_SHARE_URL, or configure "url" in ${cfgPath}`,
+      `Missing service URL. Pass --url <baseUrl>, set EDGEDROP_URL, or configure "url" in ${cfgPath}`,
     );
   }
 
   // Never leak a saved admin token to a different origin passed via --url
   const sameOriginAsConfig = !fileUrl || normalizeOriginKey(url) === normalizeOriginKey(fileUrl);
-  const envToken = (process.env.DEMO_SHARE_TOKEN || "").trim();
+  const envToken = (process.env.EDGEDROP_TOKEN || "").trim();
   const fileToken = sameOriginAsConfig ? (fileCfg.token || "").trim() : "";
   const token = envToken || fileToken;
 
   const passcode = (
     opts.passcode ||
-    process.env.DEMO_SHARE_PASSCODE ||
+    process.env.EDGEDROP_PASSCODE ||
     (sameOriginAsConfig ? fileCfg.passcode || "" : "")
   ).trim();
 
   if (requireToken && !token) {
     throw new Error(
-      `Missing API token. Set DEMO_SHARE_TOKEN or configure "token" in ${cfgPath}`,
+      `Missing API token. Set EDGEDROP_TOKEN or configure "token" in ${cfgPath}`,
     );
   }
   return { url, token, passcode };
@@ -313,7 +313,7 @@ function isLikelyText(relPath, buf) {
 }
 
 function sanitizeSingleFileName(baseName) {
-  let cleaned = String(baseName || "")
+  const cleaned = String(baseName || "")
     .trim()
     .replace(/[\x00-\x1f\x7f\\/]+/g, "-")
     .replace(/^\.+/, "");
@@ -613,7 +613,7 @@ async function cmdList(opts) {
 
   const demos = result.demos || [];
   if (demos.length === 0) {
-    console.log("No demos published yet.");
+    console.log("No pages published yet.");
     return;
   }
   for (const d of demos) {
@@ -631,7 +631,7 @@ async function cmdList(opts) {
 
 async function cmdDelete(slug, opts) {
   if (!slug) {
-    throw new Error("Usage: demo-share delete <slug> [--url <baseUrl>] [--edit-token <token>]");
+    throw new Error("Usage: edgedrop delete <slug> [--url <baseUrl>] [--edit-token <token>]");
   }
   const config = loadConfig(opts, { requireToken: false });
   const extraHeaders = {};
@@ -667,7 +667,7 @@ async function cmdDelete(slug, opts) {
 
 async function cmdCheck(targetPath, opts) {
   if (!targetPath) {
-    throw new Error("Usage: demo-share check <file.html | dir>");
+    throw new Error("Usage: edgedrop check <file.html | dir>");
   }
   const { files } = await collectFiles(targetPath);
   const warnings = scanHtmlWarnings(files);
@@ -713,7 +713,7 @@ async function main() {
     await cmdCheck(positionals[1], opts);
   } else if (cmd === "publish") {
     if (!positionals[1]) {
-      throw new Error("Usage: demo-share publish <file | dir> [options]");
+      throw new Error("Usage: edgedrop publish <file | dir> [options]");
     }
     await cmdPublish(positionals[1], opts);
   } else {

@@ -44,7 +44,7 @@ export async function consumeAnonRateLimit(
   const hourBucket = Math.floor(nowSec / 3600);
   const retryAfterSeconds = Math.max(1, (hourBucket + 1) * 3600 - nowSec);
 
-  const ipHash = (await sha256Hex(`demo-share-anon-rl:v1:${clientIp}`)).slice(0, 32);
+  const ipHash = (await sha256Hex(`edgedrop-anon-rl:v1:${clientIp}`)).slice(0, 32);
   const cacheKey = new Request(`https://rate-limit.internal/anon/${ipHash}/${hourBucket}`, {
     method: "GET",
   });

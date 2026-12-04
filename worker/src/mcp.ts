@@ -35,7 +35,7 @@ const MCP_TOOLS = [
   {
     name: "publish_html",
     description:
-      "Publish a single standalone HTML demo page to demo-share and return a shareable HTTPS URL. In anonymous mode (when enabled), omit 'slug' to auto-generate a random short URL and receive a one-time 'editToken'; pass 'slug' together with 'editToken' to update in place. Admin API_TOKEN supports custom slugs, higher quotas, and longer TTLs.",
+      "Publish a single standalone HTML demo page to EdgeDrop and return a shareable HTTPS URL. In anonymous mode (when enabled), omit 'slug' to auto-generate a random short URL and receive a one-time 'editToken'; pass 'slug' together with 'editToken' to update in place. Admin API_TOKEN supports custom slugs, higher quotas, and longer TTLs.",
     inputSchema: {
       type: "object",
       properties: {
@@ -73,7 +73,7 @@ const MCP_TOOLS = [
   {
     name: "publish_files",
     description:
-      "Publish a multi-file static web demo (HTML/CSS/JS/images/assets) to demo-share and return a shareable HTTPS URL. In anonymous mode, omit 'slug' on creation to receive a random URL + one-time 'editToken'; pass 'slug' + 'editToken' to update in place.",
+      "Publish a multi-file static web demo (HTML/CSS/JS/images/assets) to EdgeDrop and return a shareable HTTPS URL. In anonymous mode, omit 'slug' on creation to receive a random URL + one-time 'editToken'; pass 'slug' + 'editToken' to update in place.",
     inputSchema: {
       type: "object",
       properties: {

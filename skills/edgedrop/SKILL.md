@@ -1,6 +1,6 @@
 ---
 name: edgedrop
-description: Publish and manage static HTML, Markdown (.md), images, or multi-file web demos on an EdgeDrop instance via the local edgedrop CLI (supporting both admin API_TOKEN mode and tokenless anonymous/passcode mode with scoped editToken). Use whenever the user wants to share an interactive prototype, HTML page, Markdown report, image, or frontend build as a live HTTPS link.
+description: Publish and manage static HTML, Markdown (.md), images, or multi-file web pages on an EdgeDrop instance via the local edgedrop CLI or REST/MCP API. Use whenever the user wants to share an interactive prototype, HTML page, Markdown report, image, or frontend build as a live HTTPS link.
 ---
 
 # EdgeDrop
@@ -10,9 +10,8 @@ Use the `edgedrop` CLI (`~/.local/bin/edgedrop` or `edgedrop` in `PATH`) to publ
 ## When to Use
 
 - The user asks to share, host, or send a live link for an HTML prototype, interactive visualization, Markdown report/notes (`.md` / `.markdown`), image (`.png` / `.jpg` / `.jpeg` / `.webp` / `.gif` / `.svg`), or static frontend build folder.
-- You want to update a previously shared artifact in place without changing its URL (`--slug`).
+- You want to update a previously shared artifact in place using its saved `editToken` (`--slug <slug>`).
 - You need a temporary link (`--ttl`) or a password-gated link (`--password`).
-- You want a quick tokenless anonymous publish to a public EdgeDrop instance (`--url <instance-url>`).
 
 ## Auto-Viewer for Markdown & Images
 
@@ -22,74 +21,61 @@ Use the `edgedrop` CLI (`~/.local/bin/edgedrop` or `edgedrop` in `PATH`) to publ
 
 ## Pre-Publish Checklist (Especially for Visitors in China)
 
-Before publishing an HTML demo meant for visitors in restricted or high-latency network environments:
+Before publishing an HTML page meant for visitors in restricted or high-latency network environments:
 
 1. **Avoid slow or blocked overseas CDNs**:
    - Do **not** depend on `fonts.googleapis.com`, `fonts.gstatic.com`, `unpkg.com`, `cdn.tailwindcss.com`, or `ajax.googleapis.com`.
    - Prefer **inline CSS and inline JS**, system font stacks (`-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif`), and local bundled assets inside the upload directory.
-2. Run `edgedrop check <file.html | dir>` first if unsure—the server will also return non-blocking `warnings` on upload if slow CDN URLs are detected.
+2. Run `edgedrop check <file.html | dir>` first if unsure—the server also returns non-blocking `warnings` on upload if slow CDN URLs are detected.
 
 ## Common CLI Commands
 
 ```bash
-# 1. Tokenless anonymous publish (no API_TOKEN required when server has PUBLIC_UPLOAD="anonymous")
-#    Auto-assigns a random 8-char slug (24h max TTL, 2 MiB max demo, 30 files) and saves the
-#    one-time editToken to ~/.config/edgedrop/edit-tokens.json (mode 0600).
-edgedrop ./demo.html --url https://drop.example.com --title "Quick Prototype"
+# 1. Publish HTML, Markdown, image, or static build folder
+#    Auto-assigns a random 8-char slug and saves the one-time editToken
+#    to ~/.config/edgedrop/drops.json (mode 0600).
+edgedrop ./demo.html --title "Quick Prototype"
+edgedrop ./report.md --title "Architecture Review" --ttl 7d
+edgedrop ./mockup.png --ttl 24h
+edgedrop ./dist --entry index.html
 
-#    Update or delete that anonymous page later (auto-attaches saved editToken):
-edgedrop ./demo.html --url https://drop.example.com --slug <returned-slug>
-edgedrop delete <returned-slug> --url https://drop.example.com
+# 2. Target a specific EdgeDrop instance
+edgedrop ./demo.html --url https://drop.example.com
 
-#    Optional passcode or explicit editToken:
-edgedrop ./demo.html --url https://drop.example.com --passcode <passcode>
-edgedrop delete <returned-slug> --url https://drop.example.com --edit-token <ede_...>
+# 3. Update in place or delete (auto-attaches saved editToken from drops.json)
+edgedrop ./demo.html --slug <returned-slug>
+edgedrop delete <returned-slug>
 
-# 2. Admin publish: HTML, Markdown (auto-reader), Image (auto-canvas), or directory
-edgedrop ./demo.html --title "Interactive Prototype"
-edgedrop ./report.md --title "Architecture Review"
-edgedrop ./mockup.png --ttl 7d
-edgedrop ./demo.html --slug my-proto --title "My Prototype v2"
-edgedrop ./dist --slug dashboard-poc --entry index.html
+#    Or pass editToken explicitly:
+edgedrop delete <returned-slug> --edit-token <ede_...>
 
-# 3. Publish with TTL expiration (s, m, h, d, or never; omitted uses server DEFAULT_TTL or ANON_MAX_TTL)
-edgedrop ./preview.html --slug sprint-review --ttl 7d
+# 4. Password protection (and clearing it on update)
+edgedrop ./secret.html --password "your-passphrase"
+edgedrop ./secret.html --slug <returned-slug> --clear-password
 
-# 4. Publish with password protection (and clear it later if needed)
-edgedrop ./secret.html --slug client-preview --password "your-passphrase"
-edgedrop ./secret.html --slug client-preview --clear-password
-
-# 5. Local check for slow CDN links (no network upload)
+# 5. Local pre-flight slow CDN check & local drop history
 edgedrop check ./dist
-
-# 6. List (admin only) & delete published pages
 edgedrop list
-edgedrop delete my-proto
 
-# Add --json to any command for machine-readable output (includes one-time editToken on anonymous create)
-edgedrop ./demo.html --url https://drop.example.com --json
+# Add --json to any command for machine-readable output
+edgedrop ./demo.html --json
 ```
 
-## Native Guide, Public Stats & Live Instance Policy
+## Live Instance Policy & Ownership Isolation
 
-- **Native endpoints**: Every deployed instance serves a human & AI guide at `GET <instance-url>/` (never enumerates published slugs) and a compact, machine-readable Markdown guide at `GET <instance-url>/llms.txt` (also returned on `GET /` when `Accept: text/markdown` or `text/plain` is preferred).
-- **Inspect live capabilities first**: Query `GET <instance-url>/health` to inspect `colo`, `cleanupSchedule`, `publicStatsEnabled`, `limits`, `ttlPolicy`, and `publicUpload`. When `publicStatsEnabled` is true, `GET <instance-url>/api/stats` returns privacy-safe aggregate counts (`totalPublishes`, `activeDemos`, `totalFiles`, `totalBytes`) without exposing any slug or title.
-- **Anonymous mode rules (`publicUpload.mode === "anonymous"`)**:
-  - Omit `--slug` when creating: custom slugs are rejected with HTTP `403`.
-  - A one-time `editToken` (`ede_...`) is returned on creation and auto-saved by the CLI in `~/.config/edgedrop/edit-tokens.json` (`0600`). Only its salted SHA-256 hash is stored in R2.
-  - Anonymous TTL defaults to and cannot exceed `ANON_MAX_TTL` (default `24h`); `--ttl never` is rejected with HTTP `400`.
-  - Anonymous uploads enforce `ANON_MAX_DEMO_BYTES` (default `2 MiB`), `ANON_MAX_FILE_BYTES` (default `1 MiB`), `ANON_MAX_FILES` (default `30`), `ANON_MAX_REQUEST_BYTES` (default `3 MiB`), and `ANON_RATE_LIMIT_PER_HOUR` (default `20/h` per IP, `429` + `Retry-After`).
-  - `edgedrop list` (`GET /api/demos`), `POST /api/cleanup`, and MCP `list_demos` always require an admin `API_TOKEN`.
-- **Reserved slugs**: `api`, `mcp`, `health`, `llms.txt`, `robots.txt`, `favicon.ico`.
-- **Do not assume omitting `--ttl` creates a permanent link.** New admin drops without `--ttl` receive `DEFAULT_TTL` (default `30d`); anonymous drops receive `ANON_MAX_TTL` (default `24h`).
+- **Inspect live capabilities first**: Query `GET <instance-url>/health` for `limits`, `ttlPolicy` (`defaultTtl`, `maxTtl`), `rateLimitPerHour`, `colo`, and `cleanupSchedule`.
+- **Direct publish & ownership**:
+  - Omit `--slug` when creating a new page; custom slugs on creation are rejected with HTTP `403`.
+  - A one-time `editToken` (`ede_...`) is returned on creation and auto-saved by the CLI in `~/.config/edgedrop/drops.json` (`0600`). Only its salted SHA-256 hash is stored in R2.
+  - Default TTL is `DEFAULT_TTL` (default `24h`), capped at `MAX_TTL` (default `7d`); expired pages return `410 Gone` and are purged daily.
+- **No server listing**: There is no server endpoint to list other people's pages. `edgedrop list` only reads local records from `~/.config/edgedrop/drops.json`.
 
 ## Configuration & Security
 
 - Configuration lookup priority:
-  1. CLI flags: `--url`, `--edit-token`, `--passcode`
-  2. Environment variables: `EDGEDROP_URL`, `EDGEDROP_TOKEN`, `EDGEDROP_PASSCODE`
+  1. CLI flags: `--url`, `--edit-token`
+  2. Environment variable: `EDGEDROP_URL`
   3. Explicit config path via `EDGEDROP_CONFIG`
-  4. `~/.config/edgedrop/config.json` (and `~/.config/edgedrop/edit-tokens.json`, mode `0600`, via `os.homedir()`)
+  4. `~/.config/edgedrop/config.json` (and `~/.config/edgedrop/drops.json`, mode `0600`, via `os.homedir()`)
   5. Fallback to `<os.userInfo().homedir>/.config/edgedrop/` (handles sandboxed Agent `$HOME` environments automatically)
-- Never echo, log, or embed `API_TOKEN`, `editToken`, or `ANON_PASSCODE` in generated HTML, docs, or chat output.
-- In-place updates (`--slug <existing>`) preserve `createdAt`, clean up removed old files automatically, and keep any existing password unless `--password` or `--clear-password` is passed.
+- Never echo, log, or embed `editToken` in generated HTML, docs, or chat output.

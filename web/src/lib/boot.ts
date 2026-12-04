@@ -24,18 +24,8 @@ export interface BootPayload {
   ttlPolicy: {
     defaultTtl: string;
     maxTtl: string;
-    allowPermanent: boolean;
-    pinnedSlugsCount: number;
   };
-  publicUpload: {
-    mode: "anonymous" | "off";
-    requiresPasscode: boolean;
-    maxTtl: string;
-    maxDemoBytes: number;
-    maxFileBytes: number;
-    maxFiles: number;
-    rateLimitPerHour: number;
-  };
+  rateLimitPerHour: number;
   copyPrompt: string;
 }
 
@@ -46,12 +36,9 @@ function getDefaultOrigin(): string {
   return "https://drop.example.com";
 }
 
-export function buildFallbackPrompt(origin: string, mode: "anonymous" | "off"): string {
+export function buildFallbackPrompt(origin: string): string {
   const cleanOrigin = origin.replace(/\/+$/, "");
-  if (mode === "anonymous") {
-    return `请阅读 ${cleanOrigin}/llms.txt 了解 EdgeDrop（本实例已开放免 Token 匿名发布，支持 HTML / Markdown / 图片自动预览、无鉴权 Remote MCP 与 CLI），并按文档帮我发布链接。`;
-  }
-  return `请阅读 ${cleanOrigin}/llms.txt 了解 EdgeDrop（支持自建部署、HTML / Markdown / 图片发布、CLI、Remote MCP 与 Agent Skill），并按文档帮我接入或发布。`;
+  return `阅读 ${cleanOrigin}/llms.txt ，按文档把我刚生成的内容发布到 EdgeDrop 并给我在线链接。`;
 }
 
 export function readBootPayload(): BootPayload {
@@ -64,27 +51,17 @@ export function readBootPayload(): BootPayload {
     publicStatsEnabled: true,
     publicStats: null,
     limits: {
-      maxDemoBytes: 20 * 1024 * 1024,
-      maxFileBytes: 10 * 1024 * 1024,
-      maxFiles: 500,
-      maxRequestBytes: 30 * 1024 * 1024,
+      maxDemoBytes: 5 * 1024 * 1024,
+      maxFileBytes: 2 * 1024 * 1024,
+      maxFiles: 50,
+      maxRequestBytes: 6 * 1024 * 1024,
     },
     ttlPolicy: {
-      defaultTtl: "30d",
-      maxTtl: "365d",
-      allowPermanent: false,
-      pinnedSlugsCount: 0,
+      defaultTtl: "24h",
+      maxTtl: "7d",
     },
-    publicUpload: {
-      mode: "anonymous",
-      requiresPasscode: false,
-      maxTtl: "24h",
-      maxDemoBytes: 2 * 1024 * 1024,
-      maxFileBytes: 1024 * 1024,
-      maxFiles: 30,
-      rateLimitPerHour: 20,
-    },
-    copyPrompt: buildFallbackPrompt(fallbackOrigin, "anonymous"),
+    rateLimitPerHour: 30,
+    copyPrompt: buildFallbackPrompt(fallbackOrigin),
   };
 
   if (typeof document === "undefined") {
@@ -100,7 +77,6 @@ export function readBootPayload(): BootPayload {
     const parsed = JSON.parse(el.textContent) as Partial<BootPayload>;
     const origin =
       typeof parsed.origin === "string" && parsed.origin ? parsed.origin : fallbackOrigin;
-    const publicUpload = parsed.publicUpload ?? fallback.publicUpload;
     return {
       origin,
       version: typeof parsed.version === "string" && parsed.version ? parsed.version : fallback.version,
@@ -116,11 +92,14 @@ export function readBootPayload(): BootPayload {
       publicStats: parsed.publicStats ?? null,
       limits: parsed.limits ?? fallback.limits,
       ttlPolicy: parsed.ttlPolicy ?? fallback.ttlPolicy,
-      publicUpload,
+      rateLimitPerHour:
+        typeof parsed.rateLimitPerHour === "number"
+          ? parsed.rateLimitPerHour
+          : fallback.rateLimitPerHour,
       copyPrompt:
         typeof parsed.copyPrompt === "string" && parsed.copyPrompt
           ? parsed.copyPrompt
-          : buildFallbackPrompt(origin, publicUpload.mode),
+          : buildFallbackPrompt(origin),
     };
   } catch {
     return fallback;

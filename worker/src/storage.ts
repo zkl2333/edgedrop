@@ -1,21 +1,23 @@
 import { purgeDemoCache } from "./cache";
-import { generateEditToken, hashEditToken, hashPassword, verifyEditToken } from "./crypto";
+import {
+  generateEditToken,
+  generateSessionSecret,
+  hashEditToken,
+  hashPassword,
+  verifyEditToken,
+} from "./crypto";
 import { incrementPublishCounter, purgePublicStatsCache } from "./stats";
 import type {
-  AuthActor,
   CleanupResult,
   DemoFileMeta,
   DemoMeta,
-  DemoSummary,
   Env,
   PublishRequest,
   PublishResult,
-  UploadLimits,
 } from "./types";
 import {
   decodeBase64,
   generateSlug,
-  getPublicUploadPolicy,
   getTtlPolicy,
   getUploadLimits,
   guessContentType,
@@ -104,7 +106,7 @@ export async function publishDemo(
   env: Env,
   origin: string,
   body: PublishRequest,
-  actor: AuthActor = { role: "admin" },
+  providedEditToken: string | null = null,
 ): Promise<PublishResult> {
   if (!body || typeof body !== "object") {
     throw new ValidationError("Request body must be a JSON object");
@@ -113,20 +115,10 @@ export async function publishDemo(
     throw new ValidationError("Field 'files' must be a non-empty array");
   }
 
-  const isAnon = actor.role === "anonymous";
-  const anonPolicy = isAnon ? getPublicUploadPolicy(env) : null;
-  const limits: UploadLimits = anonPolicy
-    ? {
-        maxDemoBytes: anonPolicy.maxDemoBytes,
-        maxFileBytes: anonPolicy.maxFileBytes,
-        maxFiles: anonPolicy.maxFiles,
-        maxRequestBytes: anonPolicy.maxRequestBytes,
-      }
-    : getUploadLimits(env);
-
+  const limits = getUploadLimits(env);
   if (body.files.length > limits.maxFiles) {
     throw new ValidationError(
-      `Too many files (${body.files.length} exceeds limit of ${limits.maxFiles} files per demo)`,
+      `Too many files (${body.files.length} exceeds limit of ${limits.maxFiles} files)`,
       413,
     );
   }
@@ -136,108 +128,57 @@ export async function publishDemo(
   let slug: string;
   let existingMeta: DemoMeta | null = null;
   let plainEditToken: string | undefined;
-  let editTokenHash: string | null = null;
-  let ownerType: "admin" | "anonymous" = isAnon ? "anonymous" : "admin";
+  let editTokenHash: string;
 
-  if (isAnon) {
-    if (!hasRequestedSlug) {
-      slug = await generateUniqueSlug(env, 8);
-      existingMeta = null;
-      plainEditToken = generateEditToken();
-      editTokenHash = await hashEditToken(plainEditToken);
-    } else {
-      slug = String(body.slug).trim().toLowerCase();
-      const slugErr = validateSlug(slug);
-      if (slugErr) {
-        throw new ValidationError(slugErr);
-      }
-      existingMeta = await getDemoMeta(env, slug);
-      if (!existingMeta) {
-        throw new ValidationError(
-          "Anonymous mode does not allow custom slugs. Omit 'slug' to generate a random link, or use an admin API_TOKEN.",
-          403,
-        );
-      }
-      if (!existingMeta.editTokenHash) {
-        throw new ValidationError(
-          "Forbidden: this demo cannot be modified anonymously (admin API_TOKEN required).",
-          403,
-        );
-      }
-      if (!actor.editToken || !(await verifyEditToken(actor.editToken, existingMeta.editTokenHash))) {
-        throw new ValidationError(
-          "Forbidden: missing or invalid editToken for this demo.",
-          403,
-        );
-      }
-      editTokenHash = existingMeta.editTokenHash;
-    }
+  if (!hasRequestedSlug) {
+    slug = await generateUniqueSlug(env, 8);
+    plainEditToken = generateEditToken();
+    editTokenHash = await hashEditToken(plainEditToken);
   } else {
-    if (hasRequestedSlug) {
-      slug = String(body.slug).trim().toLowerCase();
-      const slugErr = validateSlug(slug);
-      if (slugErr) {
-        throw new ValidationError(slugErr);
-      }
-    } else {
-      slug = generateSlug(8);
+    slug = String(body.slug).trim().toLowerCase();
+    const slugErr = validateSlug(slug);
+    if (slugErr) {
+      throw new ValidationError(slugErr);
     }
     existingMeta = await getDemoMeta(env, slug);
-    ownerType = existingMeta?.ownerType ?? "admin";
-    editTokenHash = existingMeta?.editTokenHash ?? null;
+    if (!existingMeta) {
+      throw new ValidationError(
+        "Custom slugs cannot be created directly. Omit 'slug' to create a new page, or pass an existing slug with its editToken to update.",
+        403,
+      );
+    }
+    if (!existingMeta.editTokenHash) {
+      throw new ValidationError("Forbidden: this page does not accept editToken updates.", 403);
+    }
+    if (!providedEditToken || !(await verifyEditToken(providedEditToken, existingMeta.editTokenHash))) {
+      throw new ValidationError("Forbidden: missing or invalid editToken for this page.", 403);
+    }
+    editTokenHash = existingMeta.editTokenHash;
   }
 
-  // Validate TTL against policy upfront BEFORE touching R2
-  // (compute final expiresAt after file uploads complete so short TTLs do not expire mid-upload)
-  const adminPolicy = isAnon ? null : getTtlPolicy(env);
-  const isPinned = adminPolicy ? adminPolicy.pinnedSlugs.has(slug) : false;
+  // Validate TTL upfront before touching R2
+  const ttlPolicy = getTtlPolicy(env);
   const hasExplicitTtl = Object.prototype.hasOwnProperty.call(body, "ttl") && body.ttl !== undefined;
-  let validatedExplicitTtl:
-    | { permanent: true; durationMs: null }
-    | { permanent: false; durationMs: number }
-    | null = null;
+  let requestedDurationMs: number | null = null;
 
   if (hasExplicitTtl) {
     const checkTtl = parseTtlValue(body.ttl);
     if (!checkTtl.ok) {
       throw new ValidationError(checkTtl.error, 400);
     }
-    if (isAnon && anonPolicy) {
-      if (checkTtl.permanent) {
-        throw new ValidationError(
-          `Permanent demos (--ttl never) are not allowed in anonymous mode. Specify a TTL up to ${anonPolicy.maxTtl}.`,
-          400,
-        );
-      }
-      if (checkTtl.durationMs > anonPolicy.maxTtlMs) {
-        throw new ValidationError(
-          `Requested ttl exceeds anonymous ANON_MAX_TTL (${anonPolicy.maxTtl}).`,
-          400,
-        );
-      }
-      validatedExplicitTtl = { permanent: false, durationMs: checkTtl.durationMs };
-    } else if (adminPolicy) {
-      if (checkTtl.permanent) {
-        if (!adminPolicy.allowPermanent && !isPinned) {
-          throw new ValidationError(
-            `Permanent demos (--ttl never) are disabled on this instance. Specify a TTL up to ${adminPolicy.maxTtl}.`,
-            400,
-          );
-        }
-        validatedExplicitTtl = { permanent: true, durationMs: null };
-      } else {
-        if (checkTtl.durationMs > adminPolicy.maxTtlMs) {
-          throw new ValidationError(
-            `Requested ttl exceeds instance MAX_TTL (${adminPolicy.maxTtl}).`,
-            400,
-          );
-        }
-        validatedExplicitTtl = { permanent: false, durationMs: checkTtl.durationMs };
-      }
+    if (checkTtl.permanent) {
+      throw new ValidationError(
+        `Permanent links are disabled. Specify a TTL up to ${ttlPolicy.maxTtl}.`,
+        400,
+      );
     }
+    if (checkTtl.durationMs > ttlPolicy.maxTtlMs) {
+      throw new ValidationError(`Requested ttl exceeds max TTL of ${ttlPolicy.maxTtl}.`, 400);
+    }
+    requestedDurationMs = checkTtl.durationMs;
   }
 
-  // Prepare & validate all files BEFORE touching R2
+  // Prepare & validate all files before touching R2
   interface PreparedFile {
     path: string;
     bytes: Uint8Array;
@@ -288,7 +229,7 @@ export async function publishDemo(
     totalBytes += bytes.byteLength;
     if (totalBytes > limits.maxDemoBytes) {
       throw new ValidationError(
-        `Total demo size is too large (${totalBytes} bytes exceeds demo limit of ${limits.maxDemoBytes} bytes)`,
+        `Total size is too large (${totalBytes} bytes exceeds limit of ${limits.maxDemoBytes} bytes)`,
         413,
       );
     }
@@ -325,16 +266,23 @@ export async function publishDemo(
     entry = firstHtml ? firstHtml.path : prepared[0].path;
   }
 
-  // Password resolution (existingMeta already fetched & authorized above)
+  // Per-page password & independent HMAC cookie secret
   let passwordHash: string | null;
+  let sessionSecret: string | null;
   if (body.clearPassword === true) {
     passwordHash = null;
+    sessionSecret = null;
   } else if (typeof body.password === "string" && body.password.length > 0) {
     passwordHash = await hashPassword(body.password);
+    sessionSecret = generateSessionSecret();
   } else if (existingMeta) {
     passwordHash = existingMeta.passwordHash ?? null;
+    sessionSecret = passwordHash
+      ? existingMeta.sessionSecret || generateSessionSecret()
+      : null;
   } else {
     passwordHash = null;
+    sessionSecret = null;
   }
 
   const title =
@@ -349,7 +297,7 @@ export async function publishDemo(
     });
   });
 
-  // Clean up stale files on in-place update
+  // Remove stale files on in-place update
   const staleRelPaths: string[] = [];
   if (existingMeta) {
     const filesPrefix = `demos/${slug}/files/`;
@@ -371,37 +319,8 @@ export async function publishDemo(
 
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
-
-  let expiresAt: string | null;
-  if (isAnon && anonPolicy) {
-    if (validatedExplicitTtl && !validatedExplicitTtl.permanent) {
-      expiresAt = new Date(nowMs + validatedExplicitTtl.durationMs).toISOString();
-    } else {
-      expiresAt = new Date(nowMs + anonPolicy.maxTtlMs).toISOString();
-    }
-  } else {
-    const policy = adminPolicy ?? getTtlPolicy(env);
-    const defaultExpiresAt =
-      policy.defaultTtlMs === null ? null : new Date(nowMs + policy.defaultTtlMs).toISOString();
-
-    if (validatedExplicitTtl) {
-      expiresAt = validatedExplicitTtl.permanent
-        ? null
-        : new Date(nowMs + validatedExplicitTtl.durationMs).toISOString();
-    } else if (existingMeta) {
-      if (existingMeta.expiresAt === null) {
-        expiresAt = policy.allowPermanent || isPinned ? null : defaultExpiresAt;
-      } else {
-        const existingExpiresMs = Date.parse(existingMeta.expiresAt);
-        expiresAt =
-          Number.isFinite(existingExpiresMs) && existingExpiresMs > nowMs
-            ? existingMeta.expiresAt
-            : defaultExpiresAt;
-      }
-    } else {
-      expiresAt = defaultExpiresAt;
-    }
-  }
+  const effectiveDurationMs = requestedDurationMs ?? ttlPolicy.defaultTtlMs;
+  const expiresAt = new Date(nowMs + effectiveDurationMs).toISOString();
 
   const fileMetas: DemoFileMeta[] = prepared.map((f) => ({
     path: f.path,
@@ -418,15 +337,14 @@ export async function publishDemo(
     updatedAt: nowIso,
     expiresAt,
     passwordHash,
-    ownerType,
-    ...(editTokenHash ? { editTokenHash } : {}),
+    ...(sessionSecret ? { sessionSecret } : {}),
+    editTokenHash,
   };
 
   await env.DEMOS.put(metaKey(slug), JSON.stringify(meta, null, 2), {
     httpMetadata: { contentType: "application/json; charset=utf-8" },
   });
 
-  // Synchronously purge edge cache for old + new URLs in this POP and update stats
   const pathsToPurge = collectDemoPaths(existingMeta, [entry, ...prepared.map((f) => f.path), ...staleRelPaths]);
   await Promise.all([
     purgeDemoCache(origin, slug, pathsToPurge),
@@ -445,7 +363,6 @@ export async function publishDemo(
     expiresAt,
     protected: Boolean(passwordHash),
     warnings,
-    ownerType,
   };
   if (plainEditToken) {
     result.editToken = plainEditToken;
@@ -453,50 +370,11 @@ export async function publishDemo(
   return result;
 }
 
-export async function listDemos(env: Env, origin: string): Promise<DemoSummary[]> {
-  const allKeys = await listAllKeys(env.DEMOS, "demos/");
-  const metaKeys = allKeys.filter((k) => k.endsWith("/_meta.json"));
-  const cleanOrigin = origin.replace(/\/+$/, "");
-  const nowMs = Date.now();
-  const summaries: DemoSummary[] = [];
-
-  await runInBatches(metaKeys, 10, async (key) => {
-    const obj = await env.DEMOS.get(key);
-    if (!obj) return;
-    try {
-      const meta = (await obj.json()) as DemoMeta;
-      const totalBytes = Array.isArray(meta.files)
-        ? meta.files.reduce((sum, f) => sum + (f.bytes || 0), 0)
-        : 0;
-      const expired = Boolean(meta.expiresAt && nowMs > Date.parse(meta.expiresAt));
-      summaries.push({
-        slug: meta.slug,
-        title: meta.title || meta.slug,
-        url: `${cleanOrigin}/${meta.slug}/`,
-        entry: meta.entry || "index.html",
-        fileCount: Array.isArray(meta.files) ? meta.files.length : 0,
-        totalBytes,
-        createdAt: meta.createdAt,
-        updatedAt: meta.updatedAt,
-        expiresAt: meta.expiresAt ?? null,
-        expired,
-        protected: Boolean(meta.passwordHash),
-        ownerType: meta.ownerType ?? "admin",
-      });
-    } catch {
-      // ignore corrupted meta
-    }
-  });
-
-  summaries.sort((a, b) => Date.parse(b.updatedAt || "0") - Date.parse(a.updatedAt || "0"));
-  return summaries;
-}
-
 export async function deleteDemo(
   env: Env,
   rawSlug: string,
-  origin?: string,
-  actor: AuthActor = { role: "admin" },
+  origin: string | undefined,
+  providedEditToken: string | null,
 ): Promise<{ ok: true; slug: string; deletedObjects: number }> {
   const slug = String(rawSlug || "").trim().toLowerCase();
   const slugErr = validateSlug(slug);
@@ -504,21 +382,13 @@ export async function deleteDemo(
     throw new ValidationError(slugErr);
   }
   const existingMeta = await getDemoMeta(env, slug);
-
-  if (actor.role === "anonymous") {
-    if (!existingMeta || !existingMeta.editTokenHash) {
-      throw new ValidationError(
-        "Forbidden: valid editToken or admin API_TOKEN is required to delete this demo.",
-        403,
-      );
-    }
-    if (!actor.editToken || !(await verifyEditToken(actor.editToken, existingMeta.editTokenHash))) {
-      throw new ValidationError(
-        "Forbidden: missing or invalid editToken for this demo.",
-        403,
-      );
-    }
+  if (!existingMeta || !existingMeta.editTokenHash) {
+    throw new ValidationError("Forbidden: valid editToken is required to delete this page.", 403);
   }
+  if (!providedEditToken || !(await verifyEditToken(providedEditToken, existingMeta.editTokenHash))) {
+    throw new ValidationError("Forbidden: missing or invalid editToken for this page.", 403);
+  }
+
   const filesPrefix = `demos/${slug}/files/`;
   const keys = await listAllKeys(env.DEMOS, `demos/${slug}/`);
   for (let i = 0; i < keys.length; i += 500) {
@@ -562,8 +432,7 @@ export async function cleanupExpiredDemos(
       const slug = meta.slug || (keyMatch ? keyMatch[1] : "");
       if (!slug) return;
 
-      const paths = collectDemoPaths(meta);
-      expiredEntries.push({ slug, paths });
+      expiredEntries.push({ slug, paths: collectDemoPaths(meta) });
     } catch {
       // ignore corrupted meta
     }

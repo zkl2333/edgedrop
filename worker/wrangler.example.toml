@@ -23,32 +23,13 @@ bucket_name = "edgedrop"
 crons = ["0 3 * * *"]
 
 [vars]
-DEFAULT_TTL = "30d"
-ALLOW_PERMANENT = "true"
-MAX_TTL = "365d"
-# PINNED_SLUGS = "docs"
-
-# Public aggregate stats & edge status strip on homepage + GET /api/stats:
-# - "true": expose only aggregate counts/bytes/colo (never discloses any slug, title, or file path)
-# - "false": disable GET /api/stats (returns 404) and hide stats numbers on homepage
+DEFAULT_TTL = "24h"
+MAX_TTL = "7d"
 PUBLIC_STATS = "true"
 
-# Public anonymous upload mode:
-# - "anonymous": allow tokenless publishing with short TTL (24h), small quota (2 MiB / 30 files),
-#   per-demo scoped editToken, and lightweight per-IP hourly rate limit.
-# - "off": switch back to private admin-only mode (all /api/* and /mcp require API_TOKEN).
-PUBLIC_UPLOAD = "anonymous"
-# Optional passcode for anonymous publishing (or configure as secret via `wrangler secret put ANON_PASSCODE`):
-# ANON_PASSCODE = ""
-# ANON_MAX_TTL = "24h"
-# ANON_MAX_DEMO_BYTES = "2097152"     # 2 MiB total decoded size per anonymous demo
-# ANON_MAX_FILE_BYTES = "1048576"     # 1 MiB max decoded size per file
-# ANON_MAX_FILES = "30"               # Max files per anonymous demo
-# ANON_MAX_REQUEST_BYTES = "3145728"  # 3 MiB max raw HTTP request body
-# ANON_RATE_LIMIT_PER_HOUR = "20"     # Per-IP hourly limit (0 disables rate limiting)
-
-# Optional admin upload size limits (defaults shown below):
-# MAX_DEMO_BYTES = "20971520"      # 20 MiB total decoded size per demo
-# MAX_FILE_BYTES = "10485760"      # 10 MiB max decoded size per file
-# MAX_FILES = "500"                # Max files per demo
-# MAX_REQUEST_BYTES = "31457280"   # 30 MiB max raw HTTP request body
+# Upload quotas and per-IP rate limit (defaults shown below):
+# MAX_DEMO_BYTES = "5242880"      # 5 MiB total decoded size per page
+# MAX_FILE_BYTES = "2097152"      # 2 MiB max decoded size per file
+# MAX_FILES = "50"                # Max files per page
+# MAX_REQUEST_BYTES = "6291452"   # 6 MiB max raw HTTP request body
+# RATE_LIMIT_PER_HOUR = "30"      # Per-IP hourly limit (0 disables rate limiting)

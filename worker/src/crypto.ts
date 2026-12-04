@@ -36,6 +36,10 @@ export function generateEditToken(): string {
   return `ede_${randomHex(32)}`;
 }
 
+export function generateSessionSecret(): string {
+  return randomHex(32);
+}
+
 export async function hashPassword(password: string): Promise<string> {
   const salt = randomHex(16);
   const digest = await sha256Hex(`${salt}:${password}`);
@@ -76,7 +80,7 @@ async function hmacSha256Hex(secret: string, message: string): Promise<string> {
 }
 
 export async function signUnlockCookie(
-  apiToken: string,
+  signingSecret: string,
   slug: string,
   passwordHash: string,
   ttlSeconds = 7 * 24 * 3600,
@@ -84,7 +88,7 @@ export async function signUnlockCookie(
   const safeTtl = Math.max(60, Math.floor(ttlSeconds));
   const exp = Math.floor(Date.now() / 1000) + safeTtl;
   const payload = `edgedrop-cookie:v1|${slug}|${passwordHash}|${exp}`;
-  const sig = await hmacSha256Hex(apiToken, payload);
+  const sig = await hmacSha256Hex(signingSecret, payload);
   return {
     value: `v1.${exp}.${sig}`,
     maxAge: safeTtl,
@@ -92,7 +96,7 @@ export async function signUnlockCookie(
 }
 
 export async function verifyUnlockCookie(
-  apiToken: string,
+  signingSecret: string,
   slug: string,
   passwordHash: string,
   cookieValue: string,
@@ -107,6 +111,6 @@ export async function verifyUnlockCookie(
     return false;
   }
   const payload = `edgedrop-cookie:v1|${slug}|${passwordHash}|${exp}`;
-  const expectedSig = await hmacSha256Hex(apiToken, payload);
+  const expectedSig = await hmacSha256Hex(signingSecret, payload);
   return timingSafeEqualString(sig, expectedSig);
 }

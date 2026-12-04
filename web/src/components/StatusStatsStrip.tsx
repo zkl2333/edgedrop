@@ -1,4 +1,5 @@
 import { RefreshCw } from "lucide-react";
+import { HelpTip } from "@/components/HelpTip";
 import { type BootPayload, formatBytes } from "@/lib/boot";
 import { cn } from "@/lib/utils";
 
@@ -35,15 +36,10 @@ export function StatusStatsStrip({
   const usageRatio = quotaBytes > 0 ? Math.min(100, (usedBytes / quotaBytes) * 100) : 0;
   const barWidth = usedBytes > 0 ? Math.max(usageRatio, 1.5) : 0;
 
-  const isAnon = boot.publicUpload.mode === "anonymous";
-  const ttlNote = isAnon
-    ? `匿名 ${boot.publicUpload.maxTtl} · 管理员 ${boot.ttlPolicy.defaultTtl}`
-    : `默认 ${boot.ttlPolicy.defaultTtl} · 最长 ${boot.ttlPolicy.maxTtl}`;
-
   return (
-    <section className="mt-14 sm:mt-16" aria-label="边缘节点状态与公开统计">
+    <section className="mt-16 sm:mt-20" aria-label="边缘节点状态与公开统计">
       <div className="overflow-hidden rounded-xl border border-border bg-card/70">
-        {/* Top Live Edge Status Bar */}
+        {/* Live Edge Status Bar */}
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
@@ -55,9 +51,7 @@ export function StatusStatsStrip({
                   health.status === "offline" && "bg-amber-500",
                 )}
               />
-              <span>
-                {health.status === "offline" ? "Degraded" : "Operational"}
-              </span>
+              <span>{health.status === "offline" ? "Degraded" : "Operational"}</span>
             </span>
 
             <span className="text-border" aria-hidden="true">
@@ -70,23 +64,26 @@ export function StatusStatsStrip({
 
             <span className="font-mono text-[11.5px] tabular-nums text-muted-foreground">
               {health.status === "online"
-                ? `${health.ms}ms`
+                ? `${health.ms} ms`
                 : health.status === "checking"
                   ? "ping…"
                   : "offline"}
             </span>
           </div>
 
-          <div className="flex items-center gap-3">
-            <span className="hidden text-[11.5px] text-muted-foreground sm:inline">
-              {showStats ? "仅聚合统计 · 不公开页面列表" : formatCleanupLabel(boot.cleanupSchedule)}
-            </span>
+          <div className="flex items-center gap-2">
+            {showStats && (
+              <HelpTip
+                label="统计隐私说明"
+                content="仅汇总公开计数与存储占用，绝不暴露任何页面链接、标题或文件名，边缘缓存 60 秒。"
+              />
+            )}
 
             <button
               type="button"
               onClick={onRefresh}
               disabled={refreshing}
-              title={boot.publicStatsEnabled ? "刷新边缘延迟与统计" : "复测边缘节点延迟"}
+              title="刷新节点延迟与统计"
               className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-background px-2 py-0.5 font-mono text-[11px] text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground disabled:opacity-60 cursor-pointer"
             >
               <RefreshCw className={cn("size-3", refreshing && "animate-spin")} />
@@ -95,7 +92,7 @@ export function StatusStatsStrip({
           </div>
         </div>
 
-        {/* Minimalist 4-Column Aggregate Stats Row */}
+        {/* 4-Column Aggregate Stats */}
         {showStats && stats && (
           <div className="grid grid-cols-2 border-t border-border sm:grid-cols-4">
             <div className="border-b border-r border-border px-4 py-3.5 sm:border-b-0">
@@ -103,7 +100,7 @@ export function StatusStatsStrip({
               <div className="mt-1 font-mono text-lg font-semibold tracking-tight tabular-nums text-foreground">
                 {stats.totalPublishes.toLocaleString("en-US")}
               </div>
-              <div className="mt-0.5 text-[11px] text-muted-foreground">历史累计次</div>
+              <div className="mt-0.5 text-[11px] text-muted-foreground">历史总计</div>
             </div>
 
             <div className="border-b border-border px-4 py-3.5 sm:border-b-0 sm:border-r">
@@ -138,12 +135,18 @@ export function StatusStatsStrip({
             </div>
 
             <div className="px-4 py-3.5">
-              <div className="text-[11px] font-medium text-muted-foreground">自动清理</div>
+              <div className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+                <span>自动清理</span>
+                <HelpTip
+                  label="自动清理说明"
+                  content="过期链接立即返回 410，每日 03:00 UTC 由定时任务从 R2 物理清除对象。"
+                />
+              </div>
               <div className="mt-1 font-mono text-[14.5px] font-semibold leading-7 tracking-tight tabular-nums text-foreground">
                 {formatCleanupLabel(boot.cleanupSchedule)}
               </div>
-              <div className="mt-0.5 truncate text-[11px] text-muted-foreground" title={ttlNote}>
-                {ttlNote}
+              <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
+                默认 {boot.ttlPolicy.defaultTtl} · 最长 {boot.ttlPolicy.maxTtl}
               </div>
             </div>
           </div>

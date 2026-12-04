@@ -54,32 +54,32 @@ Supported Single Files:
   .png / .jpg / .jpeg / .webp / .gif / .svg
                                       Preserves filename; auto-renders canvas (?raw=1 for raw image)
 
-Publish / Delete Options:
-  --url <baseUrl>        Target EdgeDrop service URL (enables tokenless anonymous publish without config.json)
-  --slug <slug>          Custom URL slug (admin) or existing anonymous slug to update in place with editToken
-  --edit-token <token>   Scoped editToken for updating/deleting an anonymous drop (auto-loaded from edit-tokens.json if saved)
-  --passcode <code>      Optional anonymous upload passcode (or env EDGEDROP_PASSCODE)
+Options:
+  --url <baseUrl>        Target EdgeDrop service URL
+  --slug <slug>          Existing slug to update in place using its saved or explicit editToken
+  --edit-token <token>   Scoped editToken for updating or deleting a page (auto-loaded from drops.json)
   --title <title>        Human-readable title
   --entry <file>         Entry file path inside directory (default: index.html)
-  --ttl <duration>       Expiration time (e.g. 2s, 30m, 24h, 7d, 30d, never; anonymous mode caps at ANON_MAX_TTL, default 24h)
+  --ttl <duration>       Expiration time (e.g. 30m, 24h, 7d; capped by server MAX_TTL)
   --password <pw>        Protect page with a password
   --clear-password       Remove password protection when updating an existing slug
   --json                 Output raw JSON response
 
 Examples:
   edgedrop ./prototype.html --url https://drop.example.com
-  edgedrop ./report.md --title "Design Review"
-  edgedrop ./mockup.png --ttl 7d
-  edgedrop ./prototype.html --url https://drop.example.com --slug <returned-slug>
-  edgedrop delete <returned-slug> --url https://drop.example.com
+  edgedrop ./report.md --title "Design Review" --ttl 7d
+  edgedrop ./mockup.png
+  edgedrop ./prototype.html --slug <returned-slug>
+  edgedrop list
+  edgedrop delete <returned-slug>
 
 Configuration priority:
-  1. CLI flags: --url, --edit-token, --passcode
-  2. Environment variables: EDGEDROP_URL, EDGEDROP_TOKEN, EDGEDROP_PASSCODE
+  1. CLI flags: --url, --edit-token
+  2. Environment variable: EDGEDROP_URL
   3. Config file in EDGEDROP_CONFIG
   4. ~/.config/edgedrop/config.json (via os.homedir())
   5. Fallback: <userInfo.homedir>/.config/edgedrop/config.json (for isolated HOME)
-  * Anonymous editTokens are automatically saved to ~/.config/edgedrop/edit-tokens.json (0600)`);
+  * Local drop history and editTokens are saved to ~/.config/edgedrop/drops.json (0600)`);
 }
 
 function getFallbackHome() {
@@ -112,17 +112,17 @@ function getConfigPath() {
   return primary;
 }
 
-function getEditTokensPath() {
-  if (process.env.EDGEDROP_EDIT_TOKENS) {
-    return process.env.EDGEDROP_EDIT_TOKENS;
+function getDropsStorePath() {
+  if (process.env.EDGEDROP_DROPS_STORE) {
+    return process.env.EDGEDROP_DROPS_STORE;
   }
-  const primary = path.join(os.homedir(), ".config", "edgedrop", "edit-tokens.json");
+  const primary = path.join(os.homedir(), ".config", "edgedrop", "drops.json");
   if (fs.existsSync(primary)) {
     return primary;
   }
   const userHome = getFallbackHome();
   if (userHome) {
-    const fallback = path.join(userHome, ".config", "edgedrop", "edit-tokens.json");
+    const fallback = path.join(userHome, ".config", "edgedrop", "drops.json");
     if (fs.existsSync(fallback)) {
       return fallback;
     }
@@ -142,12 +142,12 @@ function normalizeOriginKey(rawUrl) {
   }
 }
 
-function editTokenStoreKey(serviceUrl, slug) {
+function dropStoreKey(serviceUrl, slug) {
   return `${normalizeOriginKey(serviceUrl)}|${String(slug || "").trim().toLowerCase()}`;
 }
 
-function loadEditTokensStore() {
-  const storePath = getEditTokensPath();
+function loadDropsStore() {
+  const storePath = getDropsStorePath();
   if (!fs.existsSync(storePath)) {
     return { storePath, data: {} };
   }
@@ -157,12 +157,12 @@ function loadEditTokensStore() {
       return { storePath, data: parsed };
     }
   } catch {
-    // Ignore corrupted edit-tokens store
+    // Ignore corrupted drops store
   }
   return { storePath, data: {} };
 }
 
-function saveEditTokensStore(storePath, data) {
+function saveDropsStore(storePath, data) {
   const dir = path.dirname(storePath);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.writeFileSync(storePath, `${JSON.stringify(data, null, 2)}\n`, {
@@ -177,35 +177,39 @@ function saveEditTokensStore(storePath, data) {
 }
 
 function getSavedEditToken(serviceUrl, slug) {
-  const { data } = loadEditTokensStore();
-  const entry = data[editTokenStoreKey(serviceUrl, slug)];
+  const { data } = loadDropsStore();
+  const entry = data[dropStoreKey(serviceUrl, slug)];
   if (entry && typeof entry.editToken === "string" && entry.editToken.trim()) {
     return entry.editToken.trim();
   }
   return "";
 }
 
-function rememberEditToken(serviceUrl, slug, entry) {
-  const { storePath, data } = loadEditTokensStore();
-  data[editTokenStoreKey(serviceUrl, slug)] = {
+function rememberDrop(serviceUrl, slug, entry) {
+  const { storePath, data } = loadDropsStore();
+  data[dropStoreKey(serviceUrl, slug)] = {
+    slug,
+    origin: normalizeOriginKey(serviceUrl),
+    url: entry.url,
+    title: entry.title || slug,
     editToken: entry.editToken,
     expiresAt: entry.expiresAt ?? null,
-    url: entry.url,
+    updatedAt: new Date().toISOString(),
   };
-  saveEditTokensStore(storePath, data);
+  saveDropsStore(storePath, data);
   return storePath;
 }
 
-function forgetEditToken(serviceUrl, slug) {
-  const { storePath, data } = loadEditTokensStore();
-  const key = editTokenStoreKey(serviceUrl, slug);
+function forgetDrop(serviceUrl, slug) {
+  const { storePath, data } = loadDropsStore();
+  const key = dropStoreKey(serviceUrl, slug);
   if (Object.prototype.hasOwnProperty.call(data, key)) {
     delete data[key];
-    saveEditTokensStore(storePath, data);
+    saveDropsStore(storePath, data);
   }
 }
 
-function loadConfig(opts = {}, { requireToken = false } = {}) {
+function loadConfig(opts = {}, { requireUrl = true } = {}) {
   let fileCfg = {};
   const cfgPath = getConfigPath();
   if (fs.existsSync(cfgPath)) {
@@ -221,30 +225,12 @@ function loadConfig(opts = {}, { requireToken = false } = {}) {
   const cliUrl = (opts.url || "").trim().replace(/\/+$/, "");
   const url = cliUrl || envUrl || fileUrl;
 
-  if (!url) {
+  if (requireUrl && !url) {
     throw new Error(
       `Missing service URL. Pass --url <baseUrl>, set EDGEDROP_URL, or configure "url" in ${cfgPath}`,
     );
   }
-
-  // Never leak a saved admin token to a different origin passed via --url
-  const sameOriginAsConfig = !fileUrl || normalizeOriginKey(url) === normalizeOriginKey(fileUrl);
-  const envToken = (process.env.EDGEDROP_TOKEN || "").trim();
-  const fileToken = sameOriginAsConfig ? (fileCfg.token || "").trim() : "";
-  const token = envToken || fileToken;
-
-  const passcode = (
-    opts.passcode ||
-    process.env.EDGEDROP_PASSCODE ||
-    (sameOriginAsConfig ? fileCfg.passcode || "" : "")
-  ).trim();
-
-  if (requireToken && !token) {
-    throw new Error(
-      `Missing API token. Set EDGEDROP_TOKEN or configure "token" in ${cfgPath}`,
-    );
-  }
-  return { url, token, passcode };
+  return { url };
 }
 
 function guessContentType(relPath) {
@@ -304,7 +290,6 @@ function isLikelyText(relPath, buf) {
   if (TEXT_EXTENSIONS.has(ext)) {
     return true;
   }
-  // Heuristic: inspect first 8KB for NUL bytes
   const sampleLen = Math.min(buf.length, 8192);
   for (let i = 0; i < sampleLen; i++) {
     if (buf[i] === 0) return false;
@@ -405,7 +390,7 @@ function scanHtmlWarnings(files) {
         warnings.push({
           file: file.path,
           domain,
-          message: `${file.path}: 检测到海外慢 CDN 外链 (${domain})，国内打开可能较慢或超时，建议改为内联样式/脚本或本地打包。`,
+          message: `${file.path}: 检测到海外慢 CDN 外链 ${domain}，国内打开可能较慢或超时，建议改为内联样式/脚本或本地打包。`,
         });
       }
     }
@@ -442,8 +427,7 @@ function parseArgs(argv) {
       arg === "--entry" ||
       arg === "--ttl" ||
       arg === "--password" ||
-      arg === "--edit-token" ||
-      arg === "--passcode"
+      arg === "--edit-token"
     ) {
       const next = argv[++i];
       if (next === undefined) {
@@ -465,8 +449,6 @@ function parseArgs(argv) {
       opts.password = arg.slice("--password=".length);
     } else if (arg.startsWith("--edit-token=")) {
       opts.editToken = arg.slice("--edit-token=".length);
-    } else if (arg.startsWith("--passcode=")) {
-      opts.passcode = arg.slice("--passcode=".length);
     } else if (arg.startsWith("-")) {
       throw new Error(`Unknown option: ${arg}`);
     } else {
@@ -482,12 +464,6 @@ async function apiRequest(config, method, endpoint, body, extraHeaders = {}) {
     Accept: "application/json",
     ...extraHeaders,
   };
-  if (config.token) {
-    headers.Authorization = `Bearer ${config.token}`;
-  }
-  if (config.passcode) {
-    headers["X-Passcode"] = config.passcode;
-  }
   let payload;
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
@@ -513,7 +489,7 @@ async function apiRequest(config, method, endpoint, body, extraHeaders = {}) {
 }
 
 async function cmdPublish(targetPath, opts) {
-  const config = loadConfig(opts, { requireToken: false });
+  const config = loadConfig(opts, { requireUrl: true });
   const { files, defaultEntry } = await collectFiles(targetPath, opts.entry);
 
   const payload = {
@@ -532,7 +508,7 @@ async function cmdPublish(targetPath, opts) {
   if (opts.clearPassword) payload.clearPassword = true;
 
   const extraHeaders = {};
-  if (!config.token && opts.slug) {
+  if (opts.slug) {
     const editToken = (opts.editToken || "").trim() || getSavedEditToken(config.url, opts.slug);
     if (editToken) {
       extraHeaders["X-Edit-Token"] = editToken;
@@ -543,26 +519,27 @@ async function cmdPublish(targetPath, opts) {
 
   const result = await apiRequest(config, "POST", "/api/publish", payload, extraHeaders);
 
-  let savedTokenPath = null;
+  let savedStorePath = null;
   if (typeof result.editToken === "string" && result.editToken.trim()) {
     try {
-      savedTokenPath = rememberEditToken(config.url, result.slug, {
+      savedStorePath = rememberDrop(config.url, result.slug, {
         editToken: result.editToken.trim(),
         expiresAt: result.expiresAt ?? null,
         url: result.url,
+        title: opts.title || result.slug,
       });
     } catch {
-      // Non-fatal: still return publish result
+      // Non-fatal
     }
-  } else if (result.updated && !config.token && result.slug) {
-    // Keep expiresAt fresh in local edit-tokens store if present
+  } else if (result.updated && result.slug) {
     const existingToken = (opts.editToken || "").trim() || getSavedEditToken(config.url, result.slug);
     if (existingToken) {
       try {
-        rememberEditToken(config.url, result.slug, {
+        rememberDrop(config.url, result.slug, {
           editToken: existingToken,
           expiresAt: result.expiresAt ?? null,
           url: result.url,
+          title: opts.title || result.slug,
         });
       } catch {
         // Ignore store refresh errors
@@ -581,12 +558,9 @@ async function cmdPublish(targetPath, opts) {
     `  slug=${result.slug}  files=${result.fileCount}  size=${formatBytes(result.totalBytes)}  protected=${result.protected ? "yes" : "no"}  expires=${result.expiresAt || "never"}`,
   );
   if (result.editToken) {
-    if (savedTokenPath) {
+    if (savedStorePath) {
       console.log(
-        `  editToken saved to ${savedTokenPath} (mode 0600) — future "--slug ${result.slug}" updates and "delete ${result.slug}" will attach it automatically.`,
-      );
-      console.log(
-        `  Tip: run with --json to inspect the raw editToken, or pass --edit-token <token> explicitly.`,
+        `  editToken saved to ${savedStorePath} (mode 0600) — future "--slug ${result.slug}" updates and "delete ${result.slug}" attach it automatically.`,
       );
     } else {
       console.log(
@@ -603,29 +577,43 @@ async function cmdPublish(targetPath, opts) {
 }
 
 async function cmdList(opts) {
-  const config = loadConfig(opts, { requireToken: true });
-  const result = await apiRequest(config, "GET", "/api/demos");
+  const { url } = loadConfig(opts, { requireUrl: false });
+  const filterOrigin = url ? normalizeOriginKey(url) : "";
+  const { data } = loadDropsStore();
+  const nowMs = Date.now();
+
+  const items = Object.entries(data)
+    .map(([key, val]) => {
+      const [originPart, slugPart] = key.split("|");
+      const origin = val.origin || originPart || "";
+      const slug = val.slug || slugPart || "";
+      const expiresAt = val.expiresAt ?? null;
+      const expired = Boolean(expiresAt && nowMs > Date.parse(expiresAt));
+      return {
+        slug,
+        origin,
+        url: val.url || `${origin}/${slug}/`,
+        title: val.title || slug,
+        expiresAt,
+        expired,
+        updatedAt: val.updatedAt || null,
+      };
+    })
+    .filter((item) => !filterOrigin || normalizeOriginKey(item.origin) === filterOrigin)
+    .sort((a, b) => Date.parse(b.updatedAt || "0") - Date.parse(a.updatedAt || "0"));
 
   if (opts.json) {
-    console.log(JSON.stringify(result, null, 2));
+    console.log(JSON.stringify({ ok: true, count: items.length, drops: items }, null, 2));
     return;
   }
 
-  const demos = result.demos || [];
-  if (demos.length === 0) {
-    console.log("No pages published yet.");
+  if (items.length === 0) {
+    console.log("No local drops recorded yet.");
     return;
   }
-  for (const d of demos) {
-    const flags = [];
-    if (d.ownerType === "anonymous") flags.push("anonymous");
-    if (d.protected) flags.push("protected");
-    if (d.expired) flags.push("EXPIRED");
-    else if (d.expiresAt) flags.push(`expires:${d.expiresAt}`);
-    const flagStr = flags.length ? ` [${flags.join(", ")}]` : "";
-    console.log(
-      `${d.slug}\t${d.url}\t${d.fileCount} files (${formatBytes(d.totalBytes)})\tupdated:${d.updatedAt}${flagStr}`,
-    );
+  for (const item of items) {
+    const status = item.expired ? "EXPIRED" : item.expiresAt ? `expires:${item.expiresAt}` : "active";
+    console.log(`${item.slug}\t${item.url}\t${item.title}\t[${status}]`);
   }
 }
 
@@ -633,15 +621,12 @@ async function cmdDelete(slug, opts) {
   if (!slug) {
     throw new Error("Usage: edgedrop delete <slug> [--url <baseUrl>] [--edit-token <token>]");
   }
-  const config = loadConfig(opts, { requireToken: false });
-  const extraHeaders = {};
-  if (!config.token) {
-    const editToken = (opts.editToken || "").trim() || getSavedEditToken(config.url, slug);
-    if (editToken) {
-      extraHeaders["X-Edit-Token"] = editToken;
-    }
-  } else if (opts.editToken && opts.editToken.trim()) {
-    extraHeaders["X-Edit-Token"] = opts.editToken.trim();
+  const config = loadConfig(opts, { requireUrl: true });
+  const editToken = (opts.editToken || "").trim() || getSavedEditToken(config.url, slug);
+  if (!editToken) {
+    throw new Error(
+      `Missing editToken for "${slug}". Pass --edit-token <ede_...> or run from the machine that published it.`,
+    );
   }
 
   const result = await apiRequest(
@@ -649,11 +634,11 @@ async function cmdDelete(slug, opts) {
     "DELETE",
     `/api/demos/${encodeURIComponent(slug)}`,
     undefined,
-    extraHeaders,
+    { "X-Edit-Token": editToken },
   );
 
   try {
-    forgetEditToken(config.url, slug);
+    forgetDrop(config.url, slug);
   } catch {
     // Non-fatal
   }

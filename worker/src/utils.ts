@@ -1,15 +1,5 @@
-import { timingSafeEqualString } from "./crypto";
-import { consumeAnonRateLimit } from "./rateLimit";
-import type {
-  AuthActor,
-  Env,
-  PublicUploadMode,
-  PublicUploadPolicy,
-  PublicUploadSummary,
-  TtlPolicy,
-  TtlPolicySummary,
-  UploadLimits,
-} from "./types";
+import { consumeRateLimit } from "./rateLimit";
+import type { Env, TtlPolicy, TtlPolicySummary, UploadLimits } from "./types";
 
 export const SERVICE_NAME = "edgedrop";
 export const SERVICE_VERSION = "1.0.0";
@@ -25,25 +15,17 @@ export class ValidationError extends Error {
   }
 }
 
-export const DEFAULT_MAX_DEMO_BYTES = 20 * 1024 * 1024; // 20 MiB
-export const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MiB
-export const DEFAULT_MAX_FILES = 500;
-export const DEFAULT_MAX_REQUEST_BYTES = 30 * 1024 * 1024; // 30 MiB
+export const DEFAULT_MAX_DEMO_BYTES = 5 * 1024 * 1024; // 5 MiB
+export const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB
+export const DEFAULT_MAX_FILES = 50;
+export const DEFAULT_MAX_REQUEST_BYTES = 6 * 1024 * 1024; // 6 MiB
+export const DEFAULT_RATE_LIMIT_PER_HOUR = 30;
 
-export const DEFAULT_PUBLIC_UPLOAD_MODE: PublicUploadMode = "anonymous";
-export const DEFAULT_ANON_MAX_TTL_VALUE = "24h";
-export const DEFAULT_ANON_MAX_TTL_MS = 24 * 60 * 60 * 1000;
-export const DEFAULT_ANON_MAX_DEMO_BYTES = 2 * 1024 * 1024; // 2 MiB
-export const DEFAULT_ANON_MAX_FILE_BYTES = 1 * 1024 * 1024; // 1 MiB
-export const DEFAULT_ANON_MAX_FILES = 30;
-export const DEFAULT_ANON_MAX_REQUEST_BYTES = 3 * 1024 * 1024; // 3 MiB
-export const DEFAULT_ANON_RATE_LIMIT_PER_HOUR = 20;
-
-export const DEFAULT_TTL_VALUE = "30d";
-export const DEFAULT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-export const DEFAULT_MAX_TTL_VALUE = "365d";
-export const DEFAULT_MAX_TTL_MS = 365 * 24 * 60 * 60 * 1000;
-const HARD_MAX_TTL_MS = 3650 * 24 * 60 * 60 * 1000; // 10 years absolute safety cap
+export const DEFAULT_TTL_VALUE = "24h";
+export const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_MAX_TTL_VALUE = "7d";
+export const DEFAULT_MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const HARD_MAX_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
   if (raw === undefined || raw === null) return fallback;
@@ -68,6 +50,10 @@ export function getUploadLimits(env: Env): UploadLimits {
     maxFiles: parsePositiveInt(env.MAX_FILES, DEFAULT_MAX_FILES),
     maxRequestBytes: parsePositiveInt(env.MAX_REQUEST_BYTES, DEFAULT_MAX_REQUEST_BYTES),
   };
+}
+
+export function getRateLimitPerHour(env: Env): number {
+  return parseNonNegativeInt(env.RATE_LIMIT_PER_HOUR, DEFAULT_RATE_LIMIT_PER_HOUR);
 }
 
 const RESERVED_SLUGS = new Set([
@@ -111,7 +97,7 @@ export function generateSlug(length = 8): string {
       return slug;
     }
   }
-  return `demo${Date.now().toString(36)}`;
+  return `drop${Date.now().toString(36)}`;
 }
 
 export type ParsedTtlValue =
@@ -131,7 +117,7 @@ export function parseTtlValue(ttl: string | null | undefined): ParsedTtlValue {
   if (!match) {
     return {
       ok: false,
-      error: `Invalid ttl "${ttl}": expected formats like 2s, 30m, 24h, 7d, 30d, or never`,
+      error: `Invalid ttl "${ttl}": expected formats like 30m, 24h, or 7d`,
     };
   }
   const amount = Number.parseInt(match[1], 10);
@@ -152,33 +138,7 @@ export function parseTtlValue(ttl: string | null | undefined): ParsedTtlValue {
   return { ok: true, permanent: false, durationMs, canonical: `${amount}${unit}` };
 }
 
-export function parseTtl(
-  ttl: string | null | undefined,
-  nowMs = Date.now(),
-): { ok: true; expiresAt: string | null } | { ok: false; error: string } {
-  const parsed = parseTtlValue(ttl);
-  if (!parsed.ok) return parsed;
-  if (parsed.permanent) {
-    return { ok: true, expiresAt: null };
-  }
-  if (parsed.durationMs > HARD_MAX_TTL_MS) {
-    return { ok: false, error: `Invalid ttl "${ttl}": exceeds maximum allowed duration` };
-  }
-  return { ok: true, expiresAt: new Date(nowMs + parsed.durationMs).toISOString() };
-}
-
-function parseAllowPermanent(raw: string | undefined): boolean {
-  if (raw === undefined || raw === null) return true;
-  const trimmed = raw.trim().toLowerCase();
-  if (trimmed === "false" || trimmed === "0" || trimmed === "no" || trimmed === "off") {
-    return false;
-  }
-  return true;
-}
-
 export function getTtlPolicy(env: Env): TtlPolicy {
-  const allowPermanent = parseAllowPermanent(env.ALLOW_PERMANENT);
-
   let maxTtl = DEFAULT_MAX_TTL_VALUE;
   let maxTtlMs = DEFAULT_MAX_TTL_MS;
   if (typeof env.MAX_TTL === "string" && env.MAX_TTL.trim() !== "") {
@@ -190,111 +150,27 @@ export function getTtlPolicy(env: Env): TtlPolicy {
   }
 
   let defaultTtl = DEFAULT_TTL_VALUE;
-  let defaultTtlMs: number | null = DEFAULT_TTL_MS;
+  let defaultTtlMs = DEFAULT_TTL_MS;
   if (typeof env.DEFAULT_TTL === "string" && env.DEFAULT_TTL.trim() !== "") {
     const parsedDefault = parseTtlValue(env.DEFAULT_TTL);
-    if (parsedDefault.ok) {
-      if (parsedDefault.permanent) {
-        if (allowPermanent) {
-          defaultTtl = "never";
-          defaultTtlMs = null;
-        }
-        // If !allowPermanent and DEFAULT_TTL was misconfigured to never/none,
-        // safely fall back to 30d (then clamped to maxTtlMs below).
-      } else if (parsedDefault.durationMs <= HARD_MAX_TTL_MS) {
-        defaultTtl = parsedDefault.canonical;
-        defaultTtlMs = parsedDefault.durationMs;
-      }
+    if (parsedDefault.ok && !parsedDefault.permanent && parsedDefault.durationMs <= HARD_MAX_TTL_MS) {
+      defaultTtl = parsedDefault.canonical;
+      defaultTtlMs = parsedDefault.durationMs;
     }
   }
 
-  if (defaultTtlMs !== null && defaultTtlMs > maxTtlMs) {
+  if (defaultTtlMs > maxTtlMs) {
     defaultTtl = maxTtl;
     defaultTtlMs = maxTtlMs;
   }
 
-  const pinnedSlugs = new Set<string>();
-  if (typeof env.PINNED_SLUGS === "string" && env.PINNED_SLUGS.trim() !== "") {
-    for (const raw of env.PINNED_SLUGS.split(",")) {
-      const candidate = raw.trim().toLowerCase();
-      if (candidate && validateSlug(candidate) === null) {
-        pinnedSlugs.add(candidate);
-      }
-    }
-  }
-
-  return {
-    defaultTtl,
-    defaultTtlMs,
-    maxTtl,
-    maxTtlMs,
-    allowPermanent,
-    pinnedSlugs,
-    pinnedSlugsCount: pinnedSlugs.size,
-  };
+  return { defaultTtl, defaultTtlMs, maxTtl, maxTtlMs };
 }
 
 export function getTtlPolicySummary(policy: TtlPolicy): TtlPolicySummary {
   return {
     defaultTtl: policy.defaultTtl,
     maxTtl: policy.maxTtl,
-    allowPermanent: policy.allowPermanent,
-    pinnedSlugsCount: policy.pinnedSlugs.size,
-  };
-}
-
-function parsePublicUploadMode(raw: string | undefined): PublicUploadMode {
-  if (raw === undefined || raw === null) return DEFAULT_PUBLIC_UPLOAD_MODE;
-  const trimmed = raw.trim().toLowerCase();
-  if (!trimmed || trimmed === "anonymous") {
-    return "anonymous";
-  }
-  return "off";
-}
-
-export function getPublicUploadPolicy(env: Env): PublicUploadPolicy {
-  const mode = parsePublicUploadMode(env.PUBLIC_UPLOAD);
-  const passcode =
-    typeof env.ANON_PASSCODE === "string" && env.ANON_PASSCODE.length > 0
-      ? env.ANON_PASSCODE
-      : null;
-
-  let maxTtl = DEFAULT_ANON_MAX_TTL_VALUE;
-  let maxTtlMs = DEFAULT_ANON_MAX_TTL_MS;
-  if (typeof env.ANON_MAX_TTL === "string" && env.ANON_MAX_TTL.trim() !== "") {
-    const parsed = parseTtlValue(env.ANON_MAX_TTL);
-    if (parsed.ok && !parsed.permanent && parsed.durationMs <= HARD_MAX_TTL_MS) {
-      maxTtl = parsed.canonical;
-      maxTtlMs = parsed.durationMs;
-    }
-  }
-
-  return {
-    mode,
-    requiresPasscode: Boolean(passcode),
-    passcode,
-    maxTtl,
-    maxTtlMs,
-    maxDemoBytes: parsePositiveInt(env.ANON_MAX_DEMO_BYTES, DEFAULT_ANON_MAX_DEMO_BYTES),
-    maxFileBytes: parsePositiveInt(env.ANON_MAX_FILE_BYTES, DEFAULT_ANON_MAX_FILE_BYTES),
-    maxFiles: parsePositiveInt(env.ANON_MAX_FILES, DEFAULT_ANON_MAX_FILES),
-    maxRequestBytes: parsePositiveInt(env.ANON_MAX_REQUEST_BYTES, DEFAULT_ANON_MAX_REQUEST_BYTES),
-    rateLimitPerHour: parseNonNegativeInt(
-      env.ANON_RATE_LIMIT_PER_HOUR,
-      DEFAULT_ANON_RATE_LIMIT_PER_HOUR,
-    ),
-  };
-}
-
-export function getPublicUploadSummary(policy: PublicUploadPolicy): PublicUploadSummary {
-  return {
-    mode: policy.mode,
-    requiresPasscode: policy.requiresPasscode,
-    maxTtl: policy.maxTtl,
-    maxDemoBytes: policy.maxDemoBytes,
-    maxFileBytes: policy.maxFileBytes,
-    maxFiles: policy.maxFiles,
-    rateLimitPerHour: policy.rateLimitPerHour,
   };
 }
 
@@ -310,13 +186,13 @@ export function isPublicStatsEnabled(env: Env): boolean {
 export function getInstanceSummaries(env: Env): {
   limits: UploadLimits;
   ttlPolicy: TtlPolicySummary;
-  publicUpload: PublicUploadSummary;
+  rateLimitPerHour: number;
   publicStatsEnabled: boolean;
 } {
   return {
     limits: getUploadLimits(env),
     ttlPolicy: getTtlPolicySummary(getTtlPolicy(env)),
-    publicUpload: getPublicUploadSummary(getPublicUploadPolicy(env)),
+    rateLimitPerHour: getRateLimitPerHour(env),
     publicStatsEnabled: isPublicStatsEnabled(env),
   };
 }
@@ -335,38 +211,16 @@ export function checkContentLengthLimit(
   return null;
 }
 
-export async function resolveAnonActor(
-  request: Request,
-  publicUpload: PublicUploadPolicy,
-  opts: {
-    checkRateLimit?: boolean;
-    explicitPasscode?: unknown;
-    explicitEditToken?: unknown;
-  } = {},
-): Promise<AuthActor> {
-  if (publicUpload.passcode) {
-    const provided = extractPasscode(request, opts.explicitPasscode);
-    if (!provided || !(await timingSafeEqualString(provided, publicUpload.passcode))) {
-      throw new ValidationError(
-        "Unauthorized: valid passcode is required for anonymous mode (provide X-Passcode header or passcode field).",
-        401,
-      );
-    }
+export async function enforcePublishRateLimit(request: Request, env: Env): Promise<void> {
+  const limitPerHour = getRateLimitPerHour(env);
+  const rl = await consumeRateLimit(request, limitPerHour);
+  if (!rl.allowed) {
+    throw new ValidationError(
+      `Rate limit exceeded (${rl.limit}/hour per IP). Retry after ${rl.retryAfterSeconds}s.`,
+      429,
+      { "Retry-After": String(rl.retryAfterSeconds) },
+    );
   }
-  if (opts.checkRateLimit) {
-    const rl = await consumeAnonRateLimit(request, publicUpload.rateLimitPerHour);
-    if (!rl.allowed) {
-      throw new ValidationError(
-        `Rate limit exceeded (${rl.limit}/hour per IP). Retry after ${rl.retryAfterSeconds}s.`,
-        429,
-        { "Retry-After": String(rl.retryAfterSeconds) },
-      );
-    }
-  }
-  return {
-    role: "anonymous",
-    editToken: extractEditToken(request, opts.explicitEditToken),
-  };
 }
 
 export function extractBearerToken(request: Request): string | null {
@@ -385,17 +239,6 @@ export function extractEditToken(request: Request, explicitToken?: unknown): str
   const headerToken = request.headers.get("X-Edit-Token")?.trim();
   if (headerToken) return headerToken;
   return extractBearerToken(request);
-}
-
-export function extractPasscode(request: Request, explicitPasscode?: unknown): string | null {
-  const headerCode = request.headers.get("X-Passcode");
-  if (headerCode !== null && headerCode.length > 0) {
-    return headerCode;
-  }
-  if (typeof explicitPasscode === "string" && explicitPasscode.length > 0) {
-    return explicitPasscode;
-  }
-  return null;
 }
 
 export function hasRawPathTraversal(rawUrl: string): boolean {
@@ -529,7 +372,7 @@ export function scanSlowCdns(filePath: string, htmlContent: string): string[] {
   for (const domain of SLOW_CDN_DOMAINS) {
     if (lower.includes(domain)) {
       warnings.push(
-        `${filePath}: 检测到海外慢 CDN 外链 (${domain})，国内打开可能较慢或超时，建议改为内联样式/脚本或本地打包。`,
+        `${filePath}: 检测到海外慢 CDN 外链 ${domain}，国内打开可能较慢或超时，建议改为内联样式/脚本或本地打包。`,
       );
     }
   }
@@ -608,11 +451,11 @@ export function formatBytes(bytes: number): string {
   const kib = 1024;
   if (bytes >= mib) {
     const val = bytes / mib;
-    return `${Number.isInteger(val) ? val : val.toFixed(1)} MiB`;
+    return `${Number.isInteger(val) ? val : val.toFixed(1)} MB`;
   }
   if (bytes >= kib) {
     const val = bytes / kib;
-    return `${Number.isInteger(val) ? val : val.toFixed(1)} KiB`;
+    return `${Number.isInteger(val) ? val : val.toFixed(1)} KB`;
   }
   return `${bytes} B`;
 }

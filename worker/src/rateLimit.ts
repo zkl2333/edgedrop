@@ -10,10 +10,9 @@ export interface RateLimitResult {
 
 /**
  * Lightweight per-POP edge rate limiter backed by Cloudflare `caches.default`
- * (zero extra KV / Durable Object billing). Only applied to non-admin anonymous
- * publish / update requests.
+ * (zero extra KV / Durable Object billing).
  */
-export async function consumeAnonRateLimit(
+export async function consumeRateLimit(
   request: Request,
   limitPerHour: number,
   nowMs = Date.now(),
@@ -44,8 +43,8 @@ export async function consumeAnonRateLimit(
   const hourBucket = Math.floor(nowSec / 3600);
   const retryAfterSeconds = Math.max(1, (hourBucket + 1) * 3600 - nowSec);
 
-  const ipHash = (await sha256Hex(`edgedrop-anon-rl:v1:${clientIp}`)).slice(0, 32);
-  const cacheKey = new Request(`https://rate-limit.internal/anon/${ipHash}/${hourBucket}`, {
+  const ipHash = (await sha256Hex(`edgedrop-rl:v1:${clientIp}`)).slice(0, 32);
+  const cacheKey = new Request(`https://rate-limit.internal/publish/${ipHash}/${hourBucket}`, {
     method: "GET",
   });
 
@@ -59,7 +58,6 @@ export async function consumeAnonRateLimit(
       }
     }
   } catch {
-    // Ignore transient cache read errors and allow request
     return {
       allowed: true,
       limit: limitPerHour,

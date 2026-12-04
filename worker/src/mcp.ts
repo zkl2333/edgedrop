@@ -1,17 +1,13 @@
-import { deleteDemo, listDemos, publishDemo } from "./storage";
-import type { AuthActor, Env, PublicUploadPolicy, PublishFileInput } from "./types";
+import { deleteDemo, publishDemo } from "./storage";
+import type { Env, PublishFileInput } from "./types";
 import {
+  enforcePublishRateLimit,
+  extractEditToken,
   jsonResponse,
-  resolveAnonActor,
   SERVICE_NAME,
   SERVICE_VERSION,
   ValidationError,
 } from "./utils";
-
-export interface McpAuthContext {
-  isAdmin: boolean;
-  publicUpload: PublicUploadPolicy;
-}
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -35,36 +31,28 @@ const MCP_TOOLS = [
   {
     name: "publish_html",
     description:
-      "Publish a single standalone HTML demo page to EdgeDrop and return a shareable HTTPS URL. In anonymous mode (when enabled), omit 'slug' to auto-generate a random short URL and receive a one-time 'editToken'; pass 'slug' together with 'editToken' to update in place. Admin API_TOKEN supports custom slugs, higher quotas, and longer TTLs.",
+      "Publish a standalone HTML page to EdgeDrop and return a live HTTPS URL plus a one-time editToken. Pass slug and editToken together to update an existing page in place.",
     inputSchema: {
       type: "object",
       properties: {
         html: { type: "string", description: "Complete HTML content to publish as index.html." },
         slug: {
           type: "string",
-          description:
-            "Optional URL slug (^[a-z0-9][a-z0-9-]{1,62}$). In anonymous mode, omit on creation (random slug is assigned) and only pass an existing slug together with its editToken to update in place.",
+          description: "Existing page slug when updating in place. Omit when creating a new page.",
         },
-        title: { type: "string", description: "Optional human-readable title for the demo." },
+        title: { type: "string", description: "Optional title for the page." },
         ttl: {
           type: "string",
-          description:
-            "Optional expiration duration (e.g. 24h, 7d, 30d, never). In anonymous mode, defaults to and cannot exceed ANON_MAX_TTL (default 24h; 'never' is rejected). Admin mode uses server DEFAULT_TTL / MAX_TTL / ALLOW_PERMANENT (query GET /health).",
+          description: "Optional expiration duration such as 30m, 24h, or 7d. Query GET /health for instance defaults and cap.",
         },
-        password: { type: "string", description: "Optional password to protect access." },
+        password: { type: "string", description: "Optional access password." },
         clearPassword: {
           type: "boolean",
-          description: "Set true when updating an existing demo to remove password protection.",
+          description: "Set true when updating an existing page to remove password protection.",
         },
         editToken: {
           type: "string",
-          description:
-            "Scoped per-demo editToken returned when an anonymous demo was created. Required to update an anonymous demo in place without an admin API_TOKEN.",
-        },
-        passcode: {
-          type: "string",
-          description:
-            "Optional anonymous upload passcode (only required if GET /health reports publicUpload.requiresPasscode = true).",
+          description: "One-time editToken returned when the page was created, required for updates.",
         },
       },
       required: ["html"],
@@ -73,7 +61,7 @@ const MCP_TOOLS = [
   {
     name: "publish_files",
     description:
-      "Publish a multi-file static web demo (HTML/CSS/JS/images/assets) to EdgeDrop and return a shareable HTTPS URL. In anonymous mode, omit 'slug' on creation to receive a random URL + one-time 'editToken'; pass 'slug' + 'editToken' to update in place.",
+      "Publish a multi-file static site, Markdown file, or image to EdgeDrop and return a live HTTPS URL plus a one-time editToken.",
     inputSchema: {
       type: "object",
       properties: {
@@ -83,8 +71,8 @@ const MCP_TOOLS = [
           items: {
             type: "object",
             properties: {
-              path: { type: "string", description: "Relative path inside the demo, e.g. index.html or assets/app.js" },
-              content: { type: "string", description: "File content (UTF-8 text or base64 string)." },
+              path: { type: "string", description: "Relative file path such as index.html, report.md, or assets/app.js." },
+              content: { type: "string", description: "UTF-8 text or base64 content." },
               encoding: { type: "string", enum: ["utf8", "base64"], description: "Defaults to utf8." },
               contentType: { type: "string", description: "Optional explicit MIME Content-Type." },
             },
@@ -93,59 +81,34 @@ const MCP_TOOLS = [
         },
         slug: {
           type: "string",
-          description:
-            "Optional URL slug. In anonymous mode, omit on creation and only pass an existing slug together with its editToken to update in place.",
+          description: "Existing page slug when updating in place. Omit when creating a new page.",
         },
-        title: { type: "string", description: "Optional title for the demo." },
-        entry: { type: "string", description: "Optional entry file path (defaults to index.html)." },
+        title: { type: "string", description: "Optional title for the page." },
+        entry: { type: "string", description: "Optional entry file path." },
         ttl: {
           type: "string",
-          description:
-            "Optional expiration duration (e.g. 24h, 7d, 30d, never). In anonymous mode, defaults to and cannot exceed ANON_MAX_TTL (default 24h; 'never' is rejected). Admin mode uses server DEFAULT_TTL / MAX_TTL / ALLOW_PERMANENT (query GET /health).",
+          description: "Optional expiration duration such as 30m, 24h, or 7d.",
         },
-        password: { type: "string", description: "Optional password protection." },
+        password: { type: "string", description: "Optional access password." },
         clearPassword: { type: "boolean", description: "Set true to clear existing password protection." },
         editToken: {
           type: "string",
-          description:
-            "Scoped per-demo editToken returned when an anonymous demo was created. Required to update an anonymous demo in place without an admin API_TOKEN.",
-        },
-        passcode: {
-          type: "string",
-          description:
-            "Optional anonymous upload passcode (only required if GET /health reports publicUpload.requiresPasscode = true).",
+          description: "One-time editToken returned when the page was created, required for updates.",
         },
       },
       required: ["files"],
     },
   },
   {
-    name: "list_demos",
-    description:
-      "List all published demos ordered by last updated time (newest first). Admin API_TOKEN required; unavailable in anonymous mode.",
-    inputSchema: {
-      type: "object",
-      properties: {},
-    },
-  },
-  {
     name: "delete_demo",
-    description:
-      "Delete a published demo and all of its stored files by slug. Requires admin API_TOKEN, or the demo's scoped editToken in anonymous mode.",
+    description: "Delete a published page and all of its stored files using its slug and editToken.",
     inputSchema: {
       type: "object",
       properties: {
-        slug: { type: "string", description: "The demo slug to delete." },
-        editToken: {
-          type: "string",
-          description: "Scoped per-demo editToken required to delete an anonymous demo without admin API_TOKEN.",
-        },
-        passcode: {
-          type: "string",
-          description: "Optional anonymous passcode if configured on the instance.",
-        },
+        slug: { type: "string", description: "Page slug to delete." },
+        editToken: { type: "string", description: "editToken returned when the page was created." },
       },
-      required: ["slug"],
+      required: ["slug", "editToken"],
     },
   },
 ];
@@ -157,25 +120,10 @@ function toolJsonResult(payload: unknown) {
   };
 }
 
-async function resolveMcpActor(
-  request: Request,
-  authCtx: McpAuthContext,
-  args: Record<string, unknown>,
-  checkRateLimit: boolean,
-): Promise<AuthActor> {
-  if (authCtx.isAdmin) return { role: "admin" };
-  return resolveAnonActor(request, authCtx.publicUpload, {
-    checkRateLimit,
-    explicitPasscode: args.passcode,
-    explicitEditToken: args.editToken,
-  });
-}
-
 async function handleToolCall(
   request: Request,
   env: Env,
   origin: string,
-  authCtx: McpAuthContext,
   name: string,
   args: Record<string, unknown>,
 ): Promise<{ content: Array<{ type: "text"; text: string }>; structuredContent?: unknown; isError?: boolean }> {
@@ -185,7 +133,8 @@ async function handleToolCall(
         if (typeof args.html !== "string" || args.html.length === 0) {
           throw new ValidationError("Argument 'html' must be a non-empty string");
         }
-        const actor = await resolveMcpActor(request, authCtx, args, true);
+        await enforcePublishRateLimit(request, env);
+        const editToken = extractEditToken(request, args.editToken);
         const result = await publishDemo(
           env,
           origin,
@@ -205,7 +154,7 @@ async function handleToolCall(
               },
             ],
           },
-          actor,
+          editToken,
         );
         return toolJsonResult(result);
       }
@@ -213,7 +162,8 @@ async function handleToolCall(
         if (!Array.isArray(args.files)) {
           throw new ValidationError("Argument 'files' must be an array");
         }
-        const actor = await resolveMcpActor(request, authCtx, args, true);
+        await enforcePublishRateLimit(request, env);
+        const editToken = extractEditToken(request, args.editToken);
         const result = await publishDemo(
           env,
           origin,
@@ -226,26 +176,16 @@ async function handleToolCall(
             clearPassword: args.clearPassword === true,
             files: args.files as PublishFileInput[],
           },
-          actor,
+          editToken,
         );
         return toolJsonResult(result);
-      }
-      case "list_demos": {
-        if (!authCtx.isAdmin) {
-          throw new ValidationError(
-            "Unauthorized: list_demos requires an admin API_TOKEN and is disabled in anonymous mode.",
-            401,
-          );
-        }
-        const demos = await listDemos(env, origin);
-        return toolJsonResult({ ok: true, count: demos.length, demos });
       }
       case "delete_demo": {
         if (typeof args.slug !== "string" || !args.slug.trim()) {
           throw new ValidationError("Argument 'slug' is required");
         }
-        const actor = await resolveMcpActor(request, authCtx, args, false);
-        const result = await deleteDemo(env, args.slug, origin, actor);
+        const editToken = extractEditToken(request, args.editToken);
+        const result = await deleteDemo(env, args.slug, origin, editToken);
         return toolJsonResult(result);
       }
       default:
@@ -267,7 +207,6 @@ async function processRpcMessage(
   request: Request,
   env: Env,
   origin: string,
-  authCtx: McpAuthContext,
   msg: JsonRpcRequest,
 ): Promise<JsonRpcResponse | null> {
   if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
@@ -293,9 +232,7 @@ async function processRpcMessage(
         id,
         result: {
           protocolVersion: requestedVersion,
-          capabilities: {
-            tools: {},
-          },
+          capabilities: { tools: {} },
           serverInfo: {
             name: SERVICE_NAME,
             version: SERVICE_VERSION,
@@ -309,21 +246,11 @@ async function processRpcMessage(
     }
     case "ping": {
       if (isNotification) return null;
-      return {
-        jsonrpc: "2.0",
-        id,
-        result: {},
-      };
+      return { jsonrpc: "2.0", id, result: {} };
     }
     case "tools/list": {
       if (isNotification) return null;
-      return {
-        jsonrpc: "2.0",
-        id,
-        result: {
-          tools: MCP_TOOLS,
-        },
-      };
+      return { jsonrpc: "2.0", id, result: { tools: MCP_TOOLS } };
     }
     case "tools/call": {
       if (isNotification) return null;
@@ -339,12 +266,8 @@ async function processRpcMessage(
           error: { code: -32602, message: "Missing tool name in params.name" },
         };
       }
-      const result = await handleToolCall(request, env, origin, authCtx, toolName, toolArgs);
-      return {
-        jsonrpc: "2.0",
-        id,
-        result,
-      };
+      const result = await handleToolCall(request, env, origin, toolName, toolArgs);
+      return { jsonrpc: "2.0", id, result };
     }
     default: {
       if (isNotification) return null;
@@ -357,12 +280,7 @@ async function processRpcMessage(
   }
 }
 
-export async function handleMcpRequest(
-  request: Request,
-  env: Env,
-  origin: string,
-  authCtx: McpAuthContext,
-): Promise<Response> {
+export async function handleMcpRequest(request: Request, env: Env, origin: string): Promise<Response> {
   if (request.method !== "POST") {
     return jsonResponse(
       {
@@ -402,7 +320,7 @@ export async function handleMcpRequest(
     }
     const responses: JsonRpcResponse[] = [];
     for (const item of payload) {
-      const resp = await processRpcMessage(request, env, origin, authCtx, item as JsonRpcRequest);
+      const resp = await processRpcMessage(request, env, origin, item as JsonRpcRequest);
       if (resp) responses.push(resp);
     }
     if (responses.length === 0) {
@@ -411,7 +329,7 @@ export async function handleMcpRequest(
     return jsonResponse(responses, 200);
   }
 
-  const response = await processRpcMessage(request, env, origin, authCtx, payload as JsonRpcRequest);
+  const response = await processRpcMessage(request, env, origin, payload as JsonRpcRequest);
   if (!response) {
     return new Response(null, { status: 202 });
   }

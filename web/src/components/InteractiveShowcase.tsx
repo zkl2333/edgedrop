@@ -1,14 +1,15 @@
 import { useState } from "react";
-import { Check, FileCode2, FileText, Image as ImageIcon, Lock, Maximize2, Terminal } from "lucide-react";
+import { Check, Copy, FileCode2, FileText, Image as ImageIcon, Lock, Maximize2, Terminal } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 type SceneKey = "html" | "md" | "img";
 
 interface InteractiveShowcaseProps {
   host: string;
+  onCopy: (text: string, message: string) => void;
 }
 
-export function InteractiveShowcase({ host }: InteractiveShowcaseProps) {
+export function InteractiveShowcase({ host, onCopy }: InteractiveShowcaseProps) {
   const [scene, setScene] = useState<SceneKey>("html");
   const [imgZoom, setImgZoom] = useState<"fit" | "100%">("fit");
 
@@ -18,7 +19,7 @@ export function InteractiveShowcase({ host }: InteractiveShowcaseProps) {
       label: string;
       icon: typeof FileCode2;
       prompt: string;
-      status: string;
+      meta: string;
       url: string;
       badge: string;
     }
@@ -27,7 +28,7 @@ export function InteractiveShowcase({ host }: InteractiveShowcaseProps) {
       label: "HTML 原型",
       icon: FileCode2,
       prompt: `把这个页面发到 ${host}`,
-      status: `Published in 0.6s · ${host}/a7jabr9u/`,
+      meta: "0.6s 出链",
       url: `https://${host}/a7jabr9u/`,
       badge: "HTML",
     },
@@ -35,7 +36,7 @@ export function InteractiveShowcase({ host }: InteractiveShowcaseProps) {
       label: "Markdown 文档",
       icon: FileText,
       prompt: `把这份评审纪要发到 ${host}`,
-      status: `Rendered XSS-safe reader · ?raw=1 可取原文`,
+      meta: "自动渲染阅读页",
       url: `https://${host}/m4k9p2xq/`,
       badge: "Markdown",
     },
@@ -43,7 +44,7 @@ export function InteractiveShowcase({ host }: InteractiveShowcaseProps) {
       label: "图片设计稿",
       icon: ImageIcon,
       prompt: `把这张设计稿发到 ${host}`,
-      status: `Lossless canvas ready · 支持原图直链`,
+      meta: "自适应高清画布",
       url: `https://${host}/d8v3n7rc/`,
       badge: "PNG",
     },
@@ -67,21 +68,10 @@ export function InteractiveShowcase({ host }: InteractiveShowcaseProps) {
 
       {/* Unified Full-Width macOS Showcase */}
       <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
-        {/* Prompt + Scene Switcher Header */}
-        <div className="flex flex-col gap-3 border-b border-border bg-muted/35 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-          <div className="flex min-w-0 items-center gap-2.5 text-[13px]">
-            <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted-foreground">
-              <Terminal className="size-3.5" />
-            </span>
-            <span className="truncate font-medium text-foreground">“{current.prompt}”</span>
-            <span className="hidden items-center gap-1.5 text-xs text-muted-foreground md:inline-flex whitespace-nowrap">
-              <span className="size-1.5 rounded-full bg-emerald-500" />
-              {current.status}
-            </span>
-          </div>
-
+        {/* Row 1: Scene Switcher + Concise Timing */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-muted/35 px-4 py-3 sm:px-5">
           <div
-            className="inline-flex w-fit shrink-0 items-center gap-1 rounded-lg border border-border/70 bg-background/80 p-0.5"
+            className="inline-flex w-fit items-center gap-1 rounded-lg border border-border/70 bg-background/80 p-0.5"
             role="tablist"
             aria-label="演示场景"
           >
@@ -109,6 +99,30 @@ export function InteractiveShowcase({ host }: InteractiveShowcaseProps) {
               );
             })}
           </div>
+
+          <span className="inline-flex items-center gap-1.5 font-mono text-xs text-muted-foreground whitespace-nowrap">
+            <span className="size-1.5 rounded-full bg-emerald-500" />
+            <span>{current.meta}</span>
+          </span>
+        </div>
+
+        {/* Row 2: Dedicated Full-Width Prompt Row (never truncated) */}
+        <div className="flex items-center justify-between gap-3 border-b border-border bg-background/70 px-4 py-2.5 sm:px-5">
+          <div className="flex min-w-0 items-center gap-2.5 text-[13.5px]">
+            <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-border bg-muted/40 text-muted-foreground">
+              <Terminal className="size-3.5" />
+            </span>
+            <span className="font-medium text-foreground">“{current.prompt}”</span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onCopy(current.prompt, "示例指令已复制")}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-xs text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground cursor-pointer"
+          >
+            <Copy className="size-3" />
+            <span>复制</span>
+          </button>
         </div>
 
         {/* macOS Browser Frame */}
@@ -174,11 +188,11 @@ export function InteractiveShowcase({ host }: InteractiveShowcaseProps) {
                   </div>
                 </div>
 
-                {/* Crisp minimalist SVG area chart */}
+                {/* Minimalist SVG area chart */}
                 <div className="mt-4 rounded-lg border border-border/70 bg-muted/20 p-3">
                   <div className="mb-2 flex items-center justify-between text-[11px] text-muted-foreground">
-                    <span>Global POP TTFB (ms)</span>
-                    <span className="font-mono text-foreground">p95 · 18ms</span>
+                    <span>Global POP TTFB</span>
+                    <span className="font-mono text-foreground">p95 · 18 ms</span>
                   </div>
                   <svg
                     viewBox="0 0 600 96"
@@ -254,8 +268,7 @@ export function InteractiveShowcase({ host }: InteractiveShowcaseProps) {
                   </p>
 
                   <div className="rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 font-mono text-[11.5px] text-foreground">
-                    <span className="text-muted-foreground">$</span> edgedrop ./review.md --ttl
-                    7d
+                    <span className="text-muted-foreground">$</span> edgedrop ./review.md --ttl 7d
                   </div>
 
                   <div className="grid gap-1.5 pt-1 sm:grid-cols-2">
@@ -263,13 +276,13 @@ export function InteractiveShowcase({ host }: InteractiveShowcaseProps) {
                       <span className="inline-flex size-4 items-center justify-center rounded border border-border bg-muted text-emerald-600 dark:text-emerald-400">
                         <Check className="size-2.5" />
                       </span>
-                      <span>自动渲染 GFM 表格、代码块与任务列表</span>
+                      <span>自动渲染表格、代码块与任务列表</span>
                     </div>
                     <div className="flex items-center gap-2 text-xs text-foreground">
                       <span className="inline-flex size-4 items-center justify-center rounded border border-border bg-muted text-emerald-600 dark:text-emerald-400">
                         <Check className="size-2.5" />
                       </span>
-                      <span>加 ?raw=1 与原文件共用独立 Edge Cache</span>
+                      <span>加 ?raw=1 直出原始文档字节</span>
                     </div>
                   </div>
                 </div>

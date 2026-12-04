@@ -1,13 +1,12 @@
 import { useState } from "react";
 import { Check, Copy, Lock, ShieldCheck, Unlock } from "lucide-react";
+import { HelpTip } from "@/components/HelpTip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { type BootPayload, extractHost, formatBytes } from "@/lib/boot";
 import { cn } from "@/lib/utils";
-
-type DevTabKey = "mcp-anon" | "mcp-admin" | "cli" | "skill";
 
 interface FeaturesSectionProps {
   boot: BootPayload;
@@ -42,11 +41,70 @@ function TellYourAgentBox({
   );
 }
 
-function QuotaRow({ label, value }: { label: string; value: string }) {
+function SpecRow({
+  label,
+  value,
+  help,
+}: {
+  label: string;
+  value: string;
+  help?: string;
+}) {
   return (
-    <div className="flex items-baseline justify-between gap-4 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-[13px]">
-      <span className="shrink-0 text-muted-foreground">{label}</span>
+    <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-[13px]">
+      <span className="inline-flex shrink-0 items-center gap-1.5 text-muted-foreground">
+        <span>{label}</span>
+        {help && <HelpTip label={`${label}说明`} content={help} />}
+      </span>
       <span className="text-right font-mono text-xs text-foreground">{value}</span>
+    </div>
+  );
+}
+
+function CodeCard({
+  label,
+  code,
+  onCopy,
+}: {
+  label: string;
+  code: string;
+  onCopy: (text: string, message: string) => void;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  function handleCopy() {
+    onCopy(code, "已复制到剪贴板");
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1800);
+  }
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-border bg-muted/35">
+      <div className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-2">
+        <span className="truncate font-mono text-xs text-muted-foreground">{label}</span>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={handleCopy}
+          className="h-7 px-2.5 text-xs"
+        >
+          {copied ? (
+            <>
+              <Check className="size-3 text-emerald-600 dark:text-emerald-400" />
+              <span>已复制</span>
+            </>
+          ) : (
+            <>
+              <Copy className="size-3" />
+              <span>复制</span>
+            </>
+          )}
+        </Button>
+      </div>
+      <pre className="overflow-x-auto p-4 font-mono text-[12.5px] leading-relaxed text-foreground">
+        <code>{code}</code>
+      </pre>
     </div>
   );
 }
@@ -54,50 +112,19 @@ function QuotaRow({ label, value }: { label: string; value: string }) {
 export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
   const cleanOrigin = boot.origin.replace(/\/+$/, "");
   const host = extractHost(cleanOrigin);
-  const isAnon = boot.publicUpload.mode === "anonymous";
-
   const maxFileText = formatBytes(boot.limits.maxFileBytes);
   const maxDemoText = formatBytes(boot.limits.maxDemoBytes);
-  const anonMaxFileText = formatBytes(boot.publicUpload.maxFileBytes);
-  const anonMaxDemoText = formatBytes(boot.publicUpload.maxDemoBytes);
-  const anonRateText =
-    boot.publicUpload.rateLimitPerHour > 0
-      ? `${boot.publicUpload.rateLimitPerHour} 次/小时/IP`
-      : "不限频";
-  const anonRateValue = boot.publicUpload.requiresPasscode
-    ? `${anonRateText} · 需访问暗号`
-    : anonRateText;
-
-  const allowText = boot.ttlPolicy.allowPermanent ? "允许永久" : "禁止永久";
-  const pinnedNote =
-    boot.ttlPolicy.pinnedSlugsCount > 0 ? ` · 白名单 ${boot.ttlPolicy.pinnedSlugsCount} 项` : "";
-  const adminPolicyLine = `默认 ${boot.ttlPolicy.defaultTtl} · ${allowText} · 最长 ${boot.ttlPolicy.maxTtl}${pinnedNote}`;
+  const rateText = boot.rateLimitPerHour > 0 ? `${boot.rateLimitPerHour} 次 / 小时` : "不限频";
 
   const [unlocked, setUnlocked] = useState(false);
   const [passInput, setPassInput] = useState("888888");
-  const [devTab, setDevTab] = useState<DevTabKey>(isAnon ? "mcp-anon" : "mcp-admin");
-  const [codeCopied, setCodeCopied] = useState(false);
 
-  const anonMcpConfig: Record<string, unknown> = {
-    type: "http",
-    url: `${cleanOrigin}/mcp`,
-  };
-  if (boot.publicUpload.requiresPasscode) {
-    anonMcpConfig.headers = { "X-Passcode": "<PASSCODE>" };
-  }
-
-  const anonMcpSnippet = JSON.stringify(
-    { mcpServers: { edgedrop: anonMcpConfig } },
-    null,
-    2,
-  );
-  const adminMcpSnippet = JSON.stringify(
+  const mcpSnippet = JSON.stringify(
     {
       mcpServers: {
         edgedrop: {
           type: "http",
           url: `${cleanOrigin}/mcp`,
-          headers: { Authorization: "Bearer <YOUR_API_TOKEN>" },
         },
       },
     },
@@ -106,69 +133,11 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
   );
 
   const cliSnippet = [
-    ...(isAnon
-      ? [
-          "# 免 Token 匿名发布（自动保存 editToken 至本地，支持原地更新与删除）",
-          `edgedrop ./prototype.html --url ${cleanOrigin}${boot.publicUpload.requiresPasscode ? " --passcode <PASSCODE>" : ""}`,
-          `edgedrop ./prototype.html --url ${cleanOrigin} --slug <returned-slug>`,
-          `edgedrop delete <returned-slug> --url ${cleanOrigin}`,
-          "",
-        ]
-      : []),
-    "# 管理员发布（单文件 HTML / 静态构建目录 / Markdown / 图片）",
-    'edgedrop ./prototype.html --slug my-proto --title "交互原型"',
-    "edgedrop ./dist --slug app-v1 --entry index.html",
-    'edgedrop ./report.md --title "评审纪要"',
-    "edgedrop ./mockup.png --ttl 7d",
-    "",
-    "# 慢 CDN 检查 / 密码门禁 / 列表管理",
-    "edgedrop check ./dist",
-    'edgedrop ./secret.html --slug client-view --password "8888" --ttl 7d',
-    "edgedrop list --json",
-    "edgedrop delete my-proto",
+    `edgedrop ./prototype.html --url ${cleanOrigin}`,
+    `edgedrop ./report.md --url ${cleanOrigin} --ttl ${boot.ttlPolicy.maxTtl}`,
+    `edgedrop ./dist --url ${cleanOrigin} --entry index.html`,
+    `edgedrop delete <slug> --url ${cleanOrigin}`,
   ].join("\n");
-
-  const skillSnippet = [
-    "# 安装全局 Agent Skill（兼容 Claude Code / Cursor / Codex / Antigravity / Gemini CLI）",
-    "npx skills add zkl2333/edgedrop --skill edgedrop -g",
-    "",
-    "# 安装后，Coding Agent 会自动先运行 slow CDN 检查再发布到你的实例。",
-  ].join("\n");
-
-  const devPayloads: Record<DevTabKey, { tabLabel: string; fileLabel: string; code: string }> = {
-    "mcp-anon": {
-      tabLabel: "MCP（免 Token）",
-      fileLabel: "json · Remote MCP（免 Token 匿名直连）",
-      code: anonMcpSnippet,
-    },
-    "mcp-admin": {
-      tabLabel: "MCP（管理员）",
-      fileLabel: "json · Remote MCP（管理员 API_TOKEN）",
-      code: adminMcpSnippet,
-    },
-    cli: {
-      tabLabel: "CLI 速查",
-      fileLabel: "bash · CLI 速查（Node.js >= 20）",
-      code: cliSnippet,
-    },
-    skill: {
-      tabLabel: "Agent Skill",
-      fileLabel: "bash · 全局 Agent Skill 安装",
-      code: skillSnippet,
-    },
-  };
-
-  const visibleDevKeys: DevTabKey[] = isAnon
-    ? ["mcp-anon", "mcp-admin", "cli", "skill"]
-    : ["mcp-admin", "cli", "skill"];
-
-  const activeDev = devPayloads[devTab] ?? devPayloads["mcp-admin"];
-
-  function handleCopyCode() {
-    onCopy(activeDev.code, "代码已复制");
-    setCodeCopied(true);
-    window.setTimeout(() => setCodeCopied(false), 1800);
-  }
 
   return (
     <section className="mt-20 sm:mt-28" aria-labelledby="featuresHeading">
@@ -180,96 +149,76 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
           不止一个链接，开箱即用
         </h2>
         <p className="mt-2 text-sm sm:text-[15px] text-muted-foreground">
-          从匿名试玩、密码访问、Markdown 自动阅读到 Remote MCP 与自托管，一套全齐。
+          支持 Remote MCP 与零依赖 CLI 接入，内置单页密码门禁、Markdown 阅读器与三分钟自托管。
         </p>
       </div>
 
-      <Tabs defaultValue="auth">
-        <TabsList aria-label="核心特性">
-          <TabsTrigger value="auth">{isAnon ? "免 Token 匿名" : "管理员专属"}</TabsTrigger>
+      <Tabs defaultValue="connect">
+        <TabsList aria-label="核心能力">
+          <TabsTrigger value="connect">接入方式</TabsTrigger>
           <TabsTrigger value="access">密码与过期</TabsTrigger>
           <TabsTrigger value="viewer">Markdown &amp; 图片</TabsTrigger>
-          <TabsTrigger value="dev">MCP &amp; CLI</TabsTrigger>
-          <TabsTrigger value="selfhost">3 分钟自建</TabsTrigger>
+          <TabsTrigger value="selfhost">自建部署</TabsTrigger>
         </TabsList>
 
-        {/* Tab 1: Auth & Quotas */}
-        <TabsContent value="auth">
+        {/* Tab 1: Remote MCP & CLI */}
+        <TabsContent value="connect">
           <Card>
-            <CardContent className="grid gap-6 md:grid-cols-[1.15fr_0.85fr] md:items-start">
-              <div>
-                <h3 className="text-lg font-semibold tracking-tight text-foreground">
-                  {isAnon
-                    ? "免 Token 匿名发布，零门槛即发即用"
-                    : "私有管理员模式，全接口 API_TOKEN 鉴权"}
-                </h3>
-                <p className="mt-2 mb-5 text-sm leading-relaxed text-muted-foreground">
-                  {isAnon
-                    ? boot.publicUpload.requiresPasscode
-                      ? "无需注册账号，凭访问暗号即可直接发布；每次创建自动签发一次性 editToken（仅存加盐 SHA-256 哈希），彼此隔离。"
-                      : "无需注册账号或配置 Token，直接发布即出链；每次创建自动签发一次性 editToken（仅存加盐 SHA-256 哈希），彼此隔离。"
-                    : "仅对管理员开放发布与管理，所有上传与列表接口均由 API_TOKEN 守护。"}
-                </p>
-
-                <div className="grid gap-2">
-                  {isAnon ? (
-                    <>
-                      <QuotaRow
-                        label="匿名有效期"
-                        value={`${boot.publicUpload.maxTtl} 自动回收`}
-                      />
-                      <QuotaRow
-                        label="容量与文件数"
-                        value={`${anonMaxDemoText} / 单文件 ${anonMaxFileText} / ${boot.publicUpload.maxFiles} 文件`}
-                      />
-                      <QuotaRow
-                        label={boot.publicUpload.requiresPasscode ? "限频与准入" : "频率限制"}
-                        value={anonRateValue}
-                      />
-                      <QuotaRow
-                        label="更新隔离"
-                        value="随机 8 位 slug + editToken 原地更新"
-                      />
-                    </>
-                  ) : (
-                    <>
-                      <QuotaRow
-                        label="管理员配额"
-                        value={`${maxDemoText} / 单文件 ${maxFileText} / ${boot.limits.maxFiles} 文件`}
-                      />
-                      <QuotaRow label="TTL 策略" value={adminPolicyLine} />
-                      <QuotaRow label="匿名试玩" value="已关闭（可在自建实例一键开启）" />
-                    </>
-                  )}
+            <CardContent className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1.5">
+                  <h3 className="text-base font-semibold tracking-tight text-foreground">
+                    Remote MCP 与 CLI 直连
+                  </h3>
+                  <HelpTip
+                    label="编辑凭证说明"
+                    content="每次新建页面都会签发一次性 editToken，服务端仅保存加盐 SHA-256 哈希。凭它可原地更新或删除自己的页面，互不干扰。"
+                  />
                 </div>
+                <Badge variant="outline" className="font-mono">
+                  Streamable HTTP · Node.js &gt;= 20
+                </Badge>
               </div>
 
-              <TellYourAgentBox
-                quotes={[
-                  `“把这个 HTML 原型发到 ${host}”`,
-                  "“用刚才返回的 editToken 原地更新这个链接”",
-                  "“帮我删掉刚才那个临时预览页面”",
-                ]}
-                onCopy={onCopy}
-              />
+              <div className="grid gap-4 md:grid-cols-2">
+                <CodeCard label="Remote MCP · JSON" code={mcpSnippet} onCopy={onCopy} />
+                <CodeCard label="CLI · Bash" code={cliSnippet} onCopy={onCopy} />
+              </div>
+
+              <div className="grid gap-2.5 sm:grid-cols-3">
+                <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5 text-xs text-muted-foreground">
+                  <div className="mb-0.5 font-mono font-semibold text-foreground">publish_html</div>
+                  发布单页 HTML
+                </div>
+                <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5 text-xs text-muted-foreground">
+                  <div className="mb-0.5 font-mono font-semibold text-foreground">publish_files</div>
+                  批量发布目录、Markdown 与图片
+                </div>
+                <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5 text-xs text-muted-foreground">
+                  <div className="mb-0.5 font-mono font-semibold text-foreground">delete_demo</div>
+                  凭 editToken 删除并清理对象
+                </div>
+              </div>
             </CardContent>
           </Card>
         </TabsContent>
 
-        {/* Tab 2: Access Control & Password Card */}
+        {/* Tab 2: Password Gate & Expiration Policy */}
         <TabsContent value="access">
           <Card>
             <CardContent className="grid gap-6 md:grid-cols-[1.15fr_0.85fr] md:items-start">
               <div>
-                <h3 className="text-lg font-semibold tracking-tight text-foreground">
-                  单页密码门禁与 TTL 到期物理销毁
-                </h3>
+                <div className="flex items-center gap-1.5">
+                  <h3 className="text-lg font-semibold tracking-tight text-foreground">
+                    单页密码门禁与到期销毁
+                  </h3>
+                  <HelpTip
+                    label="安全机制说明"
+                    content="密码采用加盐 SHA-256 存储，解锁后由独立随机密钥签发 HttpOnly Cookie。超过有效期后立即返回 410，并由每日 Cron 物理清除 R2 对象。"
+                  />
+                </div>
                 <p className="mt-2 mb-5 text-sm leading-relaxed text-muted-foreground">
-                  支持随时为单个链接加上访问密码（服务端 HMAC Cookie 会话校验），也可设定精确有效期，到期后自动返回{" "}
-                  <code className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
-                    410
-                  </code>{" "}
-                  并由 Cron 清理 R2 文件。
+                  随时为单个链接设置访问密码或自定义有效期，到期后自动失效并回收存储空间。
                 </p>
 
                 <div className="rounded-xl border border-border bg-muted/35 p-4">
@@ -279,7 +228,7 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
                     ) : (
                       <Lock className="size-3.5" />
                     )}
-                    <span>{host}/client-view/</span>
+                    <span>{host}/a7jabr9u/</span>
                   </div>
 
                   <form
@@ -298,7 +247,7 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
                       className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 font-mono text-sm tracking-widest text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                     />
                     <Button type="submit" size="default" className="shrink-0">
-                      {unlocked ? "Locked ↺" : "Unlock"}
+                      {unlocked ? "重新锁定" : "解锁预览"}
                     </Button>
                   </form>
 
@@ -310,25 +259,33 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
                   >
                     {unlocked && <ShieldCheck className="size-3.5 shrink-0" />}
                     <span>
-                      {unlocked
-                        ? "已签名下发 HttpOnly Cookie · 校验通过 ✓"
-                        : "此页面已开启密码保护（HMAC HttpOnly Cookie）"}
+                      {unlocked ? "已签名下发安全 Cookie · 校验通过" : "此页面已开启单页密码保护"}
                     </span>
                   </div>
+                </div>
 
-                  <div className="mt-3 flex flex-wrap gap-1.5">
-                    <Badge variant="outline">公开访问</Badge>
-                    <Badge variant="outline">密码门禁</Badge>
-                    <Badge variant="outline">TTL 到期 410</Badge>
-                  </div>
+                <div className="mt-3 grid gap-2">
+                  <SpecRow
+                    label="有效期"
+                    value={`默认 ${boot.ttlPolicy.defaultTtl} · 最长 ${boot.ttlPolicy.maxTtl}`}
+                  />
+                  <SpecRow
+                    label="容量配额"
+                    value={`${maxDemoText} · 单文件 ${maxFileText} · ${boot.limits.maxFiles} 文件`}
+                  />
+                  <SpecRow
+                    label="发布频控"
+                    value={rateText}
+                    help="按访问者 IP 在边缘节点独立计数，防止恶意刷爆存储配额。"
+                  />
                 </div>
               </div>
 
               <TellYourAgentBox
                 quotes={[
-                  "“给这个原型加个访问密码 8888”",
-                  "“设置 24 小时后自动失效”",
-                  "“清除密码，改成公开访问”",
+                  "“给这个原型加上访问密码 8888”",
+                  `“把这个页面保留 ${boot.ttlPolicy.maxTtl} 后自动失效”`,
+                  "“用刚拿到的 editToken 删掉这个链接”",
                 ]}
                 onCopy={onCopy}
               />
@@ -342,36 +299,35 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
             <CardContent className="grid gap-6 md:grid-cols-[1.15fr_0.85fr] md:items-start">
               <div>
                 <h3 className="text-lg font-semibold tracking-tight text-foreground">
-                  Markdown 与图片上传即渲染，无需写 HTML
+                  Markdown 与图片上传即渲染
                 </h3>
                 <p className="mt-2 mb-5 text-sm leading-relaxed text-muted-foreground">
-                  单独发布{" "}
-                  <code className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
-                    .md
-                  </code>{" "}
-                  或图片文件时，Worker 会在边缘侧自动套用干净无外链的阅读器或居中画布，并在同一地址保留原文件直出通道。
+                  单独发布文档或图片时，边缘节点自动套用清爽无外链的阅读器或自适应画布，同一地址保留原文件通道。
                 </p>
 
                 <div className="grid gap-2">
-                  <QuotaRow
+                  <SpecRow
                     label=".md / .markdown"
-                    value="防 XSS 排版阅读页（表格/任务/代码块）"
+                    value="防 XSS 排版阅读页"
+                    help="支持标题、GFM 表格、代码块一键复制与任务列表，所有原始 HTML 自动转义。"
                   />
-                  <QuotaRow
+                  <SpecRow
                     label="PNG / JPG / SVG / WebP"
-                    value="自适应居中画布 + 缩放预览"
+                    value="居中画布与 100% 缩放"
+                    help="自带透明棋盘格背景切换、明暗主题切换与原图下载按钮。"
                   />
-                  <QuotaRow
-                    label="?raw=1 或 /文件名"
-                    value="独立缓存直出原始字节与 MIME 类型"
+                  <SpecRow
+                    label="?raw=1"
+                    value="直出原始字节与 MIME"
+                    help="渲染视图与原始文件在边缘节点分键缓存，互不污染。"
                   />
                 </div>
               </div>
 
               <TellYourAgentBox
                 quotes={[
-                  "“把这份 report.md 发成在线阅读页”",
-                  "“把设计稿 mockup.png 发个临时链接”",
+                  `“把这份 report.md 发到 ${host} 生成阅读页”`,
+                  `“把设计稿 mockup.png 发到 ${host}”`,
                   "“给我这张图的 ?raw=1 原图直链”",
                 ]}
                 onCopy={onCopy}
@@ -380,94 +336,7 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
           </Card>
         </TabsContent>
 
-        {/* Tab 4: MCP & CLI (ONLY code block area on the page) */}
-        <TabsContent value="dev">
-          <Card>
-            <CardContent>
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="开发者接入方式">
-                  {visibleDevKeys.map((key) => {
-                    const active = devTab === key;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => setDevTab(key)}
-                        className={cn(
-                          "rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer",
-                          active
-                            ? "border-border bg-muted text-foreground"
-                            : "border-transparent bg-transparent text-muted-foreground hover:bg-muted/50 hover:text-foreground",
-                        )}
-                      >
-                        {devPayloads[key].tabLabel}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <Badge variant="outline" className="font-mono">
-                  Streamable HTTP · Node.js &gt;= 20
-                </Badge>
-              </div>
-
-              <div className="overflow-hidden rounded-xl border border-border bg-muted/35">
-                <div className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-2">
-                  <span className="truncate font-mono text-xs text-muted-foreground">
-                    {activeDev.fileLabel}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={handleCopyCode}
-                    className="h-7 px-2.5 text-xs"
-                  >
-                    {codeCopied ? (
-                      <>
-                        <Check className="size-3 text-emerald-600 dark:text-emerald-400" />
-                        <span>已复制</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="size-3" />
-                        <span>复制</span>
-                      </>
-                    )}
-                  </Button>
-                </div>
-                <pre className="overflow-x-auto p-4 font-mono text-[12.5px] leading-relaxed text-foreground">
-                  <code>{activeDev.code}</code>
-                </pre>
-              </div>
-
-              <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
-                <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5 text-xs text-muted-foreground">
-                  <div className="mb-0.5 font-mono font-semibold text-foreground">publish_html</div>
-                  发布单页完整 HTML 为 <code className="font-mono text-foreground">index.html</code>
-                </div>
-                <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5 text-xs text-muted-foreground">
-                  <div className="mb-0.5 font-mono font-semibold text-foreground">publish_files</div>
-                  批量发布目录、Markdown 或图片（支持{" "}
-                  <code className="font-mono text-foreground">base64</code>）
-                </div>
-                <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5 text-xs text-muted-foreground">
-                  <div className="mb-0.5 font-mono font-semibold text-foreground">list_demos</div>
-                  列出全部已发布链接（仅限管理员{" "}
-                  <code className="font-mono text-foreground">API_TOKEN</code>）
-                </div>
-                <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5 text-xs text-muted-foreground">
-                  <div className="mb-0.5 font-mono font-semibold text-foreground">delete_demo</div>
-                  按 <code className="font-mono text-foreground">slug</code> 删除并清理 R2 对象
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        {/* Tab 5: Self-Host in 3 Minutes */}
+        {/* Tab 4: Self-Host */}
         <TabsContent value="selfhost">
           <Card>
             <CardContent className="grid gap-6 md:grid-cols-[1.15fr_0.85fr] md:items-start">
@@ -476,7 +345,7 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
                   MIT 开源，3 分钟部署到自己的 Cloudflare
                 </h3>
                 <p className="mt-2 mb-5 text-sm leading-relaxed text-muted-foreground">
-                  零运行时依赖，跑在 Cloudflare Workers + R2 免费额度上即可长期 $0 运行，还内置海外慢 CDN 预检告警。
+                  零运行时依赖、无需配置全局密钥，跑在 Cloudflare Workers 与 R2 免费额度上即可长期稳定运行。
                 </p>
 
                 <div className="grid gap-2.5">
@@ -497,11 +366,11 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
                       2
                     </span>
                     <div className="text-foreground/90">
-                      一键初始化：运行{" "}
+                      运行{" "}
                       <code className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
                         npm run setup
                       </code>
-                      ，交互式完成域名绑定、R2 建桶、匿名/私有模式选择与密钥部署。
+                      ，交互式完成域名绑定、R2 建桶与 Worker 部署。
                     </div>
                   </div>
 
@@ -510,15 +379,11 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
                       3
                     </span>
                     <div className="text-foreground/90">
-                      国内秒开体检：发布前跑{" "}
+                      发布前运行{" "}
                       <code className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
                         edgedrop check
-                      </code>{" "}
-                      自动拦截{" "}
-                      <code className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
-                        fonts.googleapis.com
-                      </code>{" "}
-                      等慢外链，保证微信与国内访问流畅。
+                      </code>
+                      ，自动排查海外慢 CDN 外链，确保国内与微信流畅打开。
                     </div>
                   </div>
                 </div>
@@ -527,7 +392,7 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
               <TellYourAgentBox
                 quotes={[
                   "“克隆 EdgeDrop 并引导我运行 npm run setup”",
-                  "“发布 dist 目录前先用 edgedrop check 体检外链”",
+                  "“安装全局 EdgeDrop Skill：npx skills add zkl2333/edgedrop --skill edgedrop -g”",
                 ]}
                 onCopy={onCopy}
               />

@@ -63,15 +63,9 @@ export function App() {
   const copyTimerRef = useRef<number | null>(null);
 
   const host = extractHost(boot.origin);
-  const isAnon = boot.publicUpload.mode === "anonymous";
-
-  const heroSubtitle = isAnon
-    ? `免 Token 即刻发布 · ${boot.publicUpload.maxTtl} / ${formatBytes(boot.publicUpload.maxDemoBytes)}${
-        boot.publicUpload.requiresPasscode ? " · 需暗号" : ""
-      } · MIT 开源自托管`
-    : `私有管理员模式 · 默认 ${boot.ttlPolicy.defaultTtl} / ${formatBytes(
-        boot.limits.maxDemoBytes,
-      )} · MIT 开源自托管`;
+  const heroSubtitle = `无需注册 · 默认保留 ${boot.ttlPolicy.defaultTtl} · 单次上限 ${formatBytes(
+    boot.limits.maxDemoBytes,
+  )} · MIT 开源`;
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -144,7 +138,10 @@ export function App() {
               publicStats: null,
               limits: healthData.limits ?? prev.limits,
               ttlPolicy: healthData.ttlPolicy ?? prev.ttlPolicy,
-              publicUpload: healthData.publicUpload ?? prev.publicUpload,
+              rateLimitPerHour:
+                typeof healthData.rateLimitPerHour === "number"
+                  ? healthData.rateLimitPerHour
+                  : prev.rateLimitPerHour,
             }));
             setHealth({ status: "online", ms: healthMs, colo: nextColo });
             return;
@@ -174,7 +171,10 @@ export function App() {
             publicStats: data.stats ?? prev.publicStats,
             limits: data.limits ?? prev.limits,
             ttlPolicy: data.ttlPolicy ?? prev.ttlPolicy,
-            publicUpload: data.publicUpload ?? prev.publicUpload,
+            rateLimitPerHour:
+              typeof data.rateLimitPerHour === "number"
+                ? data.rateLimitPerHour
+                : prev.rateLimitPerHour,
           }));
           setHealth({ status: "online", ms, colo: nextColo });
         })
@@ -266,36 +266,13 @@ export function App() {
             </Button>
           </div>
 
-          <nav className="flex shrink-0 items-center gap-3.5 sm:gap-4" aria-label="顶部导航">
+          <nav className="flex shrink-0 items-center gap-4" aria-label="顶部导航">
             <a
               href="/llms.txt"
               className="text-[13px] text-muted-foreground transition-colors hover:text-foreground whitespace-nowrap"
             >
               /llms.txt
             </a>
-
-            <button
-              type="button"
-              onClick={() => refreshLiveStatus()}
-              title="点击复测边缘节点延迟"
-              className="inline-flex items-center gap-1.5 font-mono text-xs tabular-nums text-muted-foreground transition-colors hover:text-foreground cursor-pointer whitespace-nowrap"
-            >
-              <span
-                className={cn(
-                  "size-1.5 rounded-full",
-                  health.status === "online" && "bg-emerald-500",
-                  health.status === "checking" && "bg-zinc-400 animate-pulse",
-                  health.status === "offline" && "bg-amber-500",
-                )}
-              />
-              <span>
-                {health.status === "online"
-                  ? `${health.colo} · ${health.ms}ms`
-                  : health.status === "checking"
-                    ? "ping…"
-                    : "offline"}
-              </span>
-            </button>
 
             <a
               href="https://github.com/zkl2333/edgedrop"
@@ -372,7 +349,7 @@ export function App() {
             </a>
           </div>
 
-          {/* Works With Every Agent (borderless monochrome strip with edge fade) */}
+          {/* Works With Every Agent */}
           <div className="mt-14 sm:mt-16">
             <div className="mb-3 text-[11px] font-medium tracking-[0.12em] uppercase text-muted-foreground">
               WORKS WITH EVERY AGENT
@@ -397,21 +374,13 @@ export function App() {
           </div>
         </section>
 
-        {/* 2.5 Live Edge Status & Public Aggregate Stats Strip */}
-        <StatusStatsStrip
-          boot={boot}
-          health={health}
-          refreshing={refreshing}
-          onRefresh={() => refreshLiveStatus()}
-        />
-
         {/* 3. Signature Interactive Showcase */}
-        <InteractiveShowcase host={host} />
+        <InteractiveShowcase host={host} onCopy={handleCopy} />
 
-        {/* 4. Interactive Feature Tabs (shadcn Base UI Tabs) */}
+        {/* 4. Core Capabilities */}
         <FeaturesSection boot={boot} onCopy={handleCopy} />
 
-        {/* 5. Minimal Accordion FAQ (shadcn Base UI Accordion) */}
+        {/* 5. FAQ */}
         <FaqSection boot={boot} />
 
         {/* 6. Closing CTA */}
@@ -450,7 +419,7 @@ export function App() {
                   rel="noopener noreferrer"
                   className={cn(buttonVariants({ variant: "outline", size: "lg" }), "h-10 rounded-full px-5")}
                 >
-                  <span>GitHub (MIT)</span>
+                  <span>GitHub 源码</span>
                   <ArrowUpRight className="size-4" />
                 </a>
               </div>
@@ -458,8 +427,16 @@ export function App() {
           </Card>
         </section>
 
-        {/* 7. Minimal Footer */}
-        <footer className="mt-16 sm:mt-24 flex flex-wrap items-center justify-between gap-4 border-t border-border py-7 pb-12 text-[13px] text-muted-foreground">
+        {/* 7. Restrained Bottom Live Edge Status & Aggregate Stats */}
+        <StatusStatsStrip
+          boot={boot}
+          health={health}
+          refreshing={refreshing}
+          onRefresh={() => refreshLiveStatus()}
+        />
+
+        {/* 8. Minimal Footer */}
+        <footer className="mt-10 flex flex-wrap items-center justify-between gap-4 border-t border-border py-7 pb-12 text-[13px] text-muted-foreground">
           <span>EdgeDrop v{boot.version} · MIT License</span>
           <div className="flex items-center gap-4">
             <a href="/llms.txt" className="transition-colors hover:text-foreground">

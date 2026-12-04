@@ -1,10 +1,5 @@
 import { buildCanonicalCacheKey } from "./cache";
-import {
-  signUnlockCookie,
-  timingSafeEqualString,
-  verifyPassword,
-  verifyUnlockCookie,
-} from "./crypto";
+import { signUnlockCookie, verifyPassword, verifyUnlockCookie } from "./crypto";
 import { buildCopyForAiPrompt, renderLlmsTxt } from "./llms";
 import { handleMcpRequest } from "./mcp";
 import {
@@ -13,26 +8,22 @@ import {
   renderNotFoundPage,
   renderUnlockPage,
 } from "./pages";
-import {
-  CLEANUP_SCHEDULE_LABEL,
-  extractRequestColo,
-  getPublicStatsSnapshot,
-} from "./stats";
+import { CLEANUP_SCHEDULE_LABEL, extractRequestColo, getPublicStatsSnapshot } from "./stats";
 import {
   cleanupExpiredDemos,
   deleteDemo,
   getDemoFile,
   getDemoMeta,
   headDemoFile,
-  listDemos,
   publishDemo,
+  ValidationError,
 } from "./storage";
-import type { Env, PublishRequest } from "./types";
+import type { DemoMeta, Env, PublishRequest } from "./types";
 import {
   checkContentLengthLimit,
-  extractBearerToken,
+  enforcePublishRateLimit,
+  extractEditToken,
   getInstanceSummaries,
-  getPublicUploadPolicy,
   getUploadLimits,
   guessContentType,
   hasRawPathTraversal,
@@ -41,12 +32,10 @@ import {
   markdownResponse,
   parseCookies,
   prefersMarkdown,
-  resolveAnonActor,
   sanitizeRelativePath,
   SERVICE_NAME,
   SERVICE_VERSION,
   validateSlug,
-  ValidationError,
 } from "./utils";
 import {
   isImageEntry,
@@ -55,29 +44,30 @@ import {
   renderMarkdownViewerPage,
 } from "./viewer";
 
-function safeJsonForScript(value: unknown): string {
-  return JSON.stringify(value)
+const EDGE_CACHE_MAX_AGE_SECONDS = 60;
+const DEFAULT_ORIGIN = "https://drop.example.com";
+
+function safeJsonForScript(data: unknown): string {
+  return JSON.stringify(data)
     .replaceAll("<", "\\u003c")
     .replaceAll(">", "\\u003e")
-    .replaceAll("&", "\\u0026");
-}
-
-async function isAuthorized(request: Request, env: Env): Promise<boolean> {
-  if (!env.API_TOKEN || env.API_TOKEN.length === 0) {
-    return false;
-  }
-  const token = extractBearerToken(request);
-  if (!token) return false;
-  return timingSafeEqualString(token, env.API_TOKEN);
+    .replaceAll("&", "\\u0026")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
 }
 
 function getSafeNextPath(slug: string, rawNext: string | null): string {
   const fallback = `/${slug}/`;
   if (!rawNext) return fallback;
-  if (rawNext.startsWith(`/${slug}/`) && !rawNext.includes("//") && !rawNext.includes("..")) {
-    return rawNext;
+  const trimmed = rawNext.trim();
+  if (!trimmed.startsWith(`/${slug}/`) || trimmed.startsWith("//") || trimmed.includes("\\")) {
+    return fallback;
   }
-  return fallback;
+  return trimmed;
+}
+
+function getCookieSigningSecret(meta: DemoMeta): string {
+  return meta.sessionSecret || meta.passwordHash || "";
 }
 
 async function handleUnlockPost(request: Request, env: Env, slug: string): Promise<Response> {
@@ -86,37 +76,35 @@ async function handleUnlockPost(request: Request, env: Env, slug: string): Promi
     return htmlResponse(renderNotFoundPage(`/${slug}/`), 404);
   }
   if (meta.expiresAt && Date.now() > Date.parse(meta.expiresAt)) {
-    return htmlResponse(renderExpiredPage(slug, meta.expiresAt), 410);
+    return htmlResponse(renderExpiredPage(slug, meta.expiresAt), 410, {
+      "Cache-Control": "no-store",
+    });
   }
   if (!meta.passwordHash) {
-    return new Response(null, {
-      status: 303,
-      headers: { Location: `/${slug}/`, "Cache-Control": "no-store" },
-    });
+    return Response.redirect(new URL(`/${slug}/`, request.url).toString(), 303);
   }
 
   let password = "";
   let nextPath: string | null = null;
   const contentType = request.headers.get("Content-Type") || "";
-
   try {
     if (contentType.includes("application/json")) {
-      const body = (await request.json()) as { password?: unknown; next?: unknown };
-      password = typeof body.password === "string" ? body.password : "";
-      nextPath = typeof body.next === "string" ? body.next : null;
+      const json = (await request.json()) as { password?: unknown; next?: unknown };
+      if (typeof json.password === "string") password = json.password;
+      if (typeof json.next === "string") nextPath = json.next;
     } else {
-      const formData = await request.formData();
-      const pwVal = formData.get("password");
-      const nextVal = formData.get("next");
-      password = typeof pwVal === "string" ? pwVal : "";
-      nextPath = typeof nextVal === "string" ? nextVal : null;
+      const form = await request.formData();
+      const rawPw = form.get("password");
+      const rawNext = form.get("next");
+      if (typeof rawPw === "string") password = rawPw;
+      if (typeof rawNext === "string") nextPath = rawNext;
     }
   } catch {
     return htmlResponse(
       renderUnlockPage({
         slug,
         title: meta.title,
-        error: "请求格式无效，请重新输入密码 / Invalid request body.",
+        error: "提交格式无效，请重试。",
       }),
       400,
     );
@@ -142,7 +130,7 @@ async function handleUnlockPost(request: Request, env: Env, slug: string): Promi
       cookieTtl = Math.max(60, remaining);
     }
   }
-  const signed = await signUnlockCookie(env.API_TOKEN, slug, meta.passwordHash, cookieTtl);
+  const signed = await signUnlockCookie(getCookieSigningSecret(meta), slug, meta.passwordHash, cookieTtl);
   const redirectTarget = getSafeNextPath(slug, nextPath);
 
   return new Response(null, {
@@ -165,8 +153,6 @@ async function handlePublicDemoGet(
   const cache = typeof caches !== "undefined" ? caches.default : undefined;
   const cacheKey = buildCanonicalCacheKey(request.url);
 
-  // 1. Edge Cache lookup (only public non-password demos are ever stored here,
-  //    and in-place updates / password additions / deletes purge this key synchronously)
   if (cache) {
     const cached = await cache.match(cacheKey);
     if (cached) {
@@ -192,12 +178,11 @@ async function handlePublicDemoGet(
     });
   }
 
-  // Password gate (never cached in Edge Cache)
   if (meta.passwordHash) {
     const cookies = parseCookies(request.headers.get("Cookie"));
     const cookieVal = cookies[`ed_auth_${slug}`];
     const unlocked = cookieVal
-      ? await verifyUnlockCookie(env.API_TOKEN, slug, meta.passwordHash, cookieVal)
+      ? await verifyUnlockCookie(getCookieSigningSecret(meta), slug, meta.passwordHash, cookieVal)
       : false;
     if (!unlocked) {
       const requestedPath = rawSubPath ? `/${slug}/${rawSubPath}` : `/${slug}/`;
@@ -257,70 +242,87 @@ async function handlePublicDemoGet(
     });
   }
 
-  const nowMs = Date.now();
-  let isCacheable = false;
-  let cacheControl: string;
+  const contentType = obj.httpMetadata?.contentType || guessContentType(relPath);
+  const headers = new Headers();
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "no-referrer");
 
+  let cacheTtl = 0;
   if (meta.passwordHash) {
-    cacheControl = "private, no-store";
-  } else if (meta.expiresAt) {
-    const expiresMs = Date.parse(meta.expiresAt);
-    const maxAge = Math.min(60, Math.floor((expiresMs - nowMs) / 1000) - 1);
-    if (maxAge >= 5) {
-      isCacheable = true;
-      cacheControl = `public, max-age=${maxAge}`;
-    } else {
-      cacheControl = "no-store";
-    }
+    headers.set("Cache-Control", "private, no-store");
+    headers.set("X-EdgeDrop-Cache", "BYPASS");
   } else {
-    isCacheable = true;
-    cacheControl = "public, max-age=60";
+    cacheTtl = EDGE_CACHE_MAX_AGE_SECONDS;
+    if (meta.expiresAt) {
+      const remainingSeconds = Math.floor((Date.parse(meta.expiresAt) - Date.now()) / 1000);
+      if (remainingSeconds <= 0) {
+        return htmlResponse(renderExpiredPage(slug, meta.expiresAt), 410, {
+          "Cache-Control": "no-store",
+          "X-EdgeDrop-Cache": "BYPASS",
+        });
+      }
+      cacheTtl = Math.min(cacheTtl, remainingSeconds);
+    }
+    if (cacheTtl > 0) {
+      headers.set("Cache-Control", `public, max-age=${cacheTtl}`);
+      headers.set("X-EdgeDrop-Cache", "MISS");
+    } else {
+      headers.set("Cache-Control", "no-store");
+      headers.set("X-EdgeDrop-Cache", "BYPASS");
+    }
   }
 
-  const contentType = viewerKind
-    ? "text/html; charset=utf-8"
-    : obj.httpMetadata?.contentType || guessContentType(relPath);
-  const headers = new Headers({
-    "Content-Type": contentType,
-    "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "no-referrer",
-    "Cache-Control": cacheControl,
-    "X-EdgeDrop-Cache": isCacheable ? "MISS" : "BYPASS",
-  });
-  if (!viewerKind && obj.httpEtag) {
+  if (viewerKind === "markdown") {
+    headers.set("Content-Type", "text/html; charset=utf-8");
+    if (isHead) {
+      return new Response(null, { status: 200, headers });
+    }
+    const markdownText = await (obj as R2ObjectBody).text();
+    const viewerHtml = renderMarkdownViewerPage({
+      title: meta.title || relPath,
+      entry: relPath,
+      markdown: markdownText,
+      bytes: obj.size,
+    });
+    const response = new Response(viewerHtml, { status: 200, headers });
+    if (cache && !meta.passwordHash && cacheTtl > 0) {
+      ctx.waitUntil(cache.put(cacheKey, response.clone()));
+    }
+    return response;
+  }
+
+  if (viewerKind === "image") {
+    headers.set("Content-Type", "text/html; charset=utf-8");
+    if (isHead) {
+      return new Response(null, { status: 200, headers });
+    }
+    const viewerHtml = renderImageViewerPage({
+      title: meta.title || relPath,
+      entry: relPath,
+      bytes: obj.size,
+    });
+    const response = new Response(viewerHtml, { status: 200, headers });
+    if (cache && !meta.passwordHash && cacheTtl > 0) {
+      ctx.waitUntil(cache.put(cacheKey, response.clone()));
+    }
+    return response;
+  }
+
+  headers.set("Content-Type", contentType);
+  if (obj.httpEtag) {
     headers.set("ETag", obj.httpEtag);
+  }
+  if (typeof obj.size === "number") {
+    headers.set("Content-Length", String(obj.size));
   }
 
   if (isHead) {
     return new Response(null, { status: 200, headers });
   }
 
-  let body: BodyInit;
-  if (viewerKind === "markdown") {
-    const markdown = await (obj as R2ObjectBody).text();
-    body = renderMarkdownViewerPage({
-      title: meta.title,
-      entry: relPath,
-      bytes: obj.size,
-      markdown,
-    });
-  } else if (viewerKind === "image") {
-    body = renderImageViewerPage({
-      title: meta.title,
-      entry: relPath,
-      bytes: obj.size,
-    });
-  } else {
-    body = (obj as R2ObjectBody).body;
-  }
-
-  const response = new Response(body, { status: 200, headers });
-  if (isCacheable && cache) {
-    ctx.waitUntil(
-      cache.put(cacheKey, response.clone()).catch(() => {
-        // Ignore transient cache write failures
-      }),
-    );
+  const response = new Response((obj as R2ObjectBody).body, { status: 200, headers });
+  if (cache && !meta.passwordHash && cacheTtl > 0) {
+    ctx.waitUntil(cache.put(cacheKey, response.clone()));
   }
   return response;
 }
@@ -328,20 +330,20 @@ async function handlePublicDemoGet(
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (hasRawPathTraversal(request.url)) {
-      return htmlResponse(renderBadRequestPage("Path traversal is not allowed."), 400);
+      return htmlResponse(renderBadRequestPage("Path traversal sequence rejected."), 400);
     }
 
     const url = new URL(request.url);
-    const pathname = url.pathname;
     const origin = url.origin;
+    const { pathname } = url;
 
-    // 1. Static assets (/_home/*) & Health & Landing & Static root utilities
+    // 1. Homepage Static Assets & Public Info Endpoints
     if (pathname.startsWith("/_home/") && (request.method === "GET" || request.method === "HEAD")) {
       return env.ASSETS.fetch(request);
     }
 
     if (pathname === "/health" && (request.method === "GET" || request.method === "HEAD")) {
-      const { limits, ttlPolicy, publicUpload, publicStatsEnabled } = getInstanceSummaries(env);
+      const { limits, ttlPolicy, rateLimitPerHour, publicStatsEnabled } = getInstanceSummaries(env);
       const res = jsonResponse({
         ok: true,
         service: SERVICE_NAME,
@@ -350,14 +352,9 @@ export default {
         colo: extractRequestColo(request),
         cleanupSchedule: CLEANUP_SCHEDULE_LABEL,
         publicStatsEnabled,
-        limits: {
-          maxDemoBytes: limits.maxDemoBytes,
-          maxFileBytes: limits.maxFileBytes,
-          maxFiles: limits.maxFiles,
-          maxRequestBytes: limits.maxRequestBytes,
-        },
+        limits,
         ttlPolicy,
-        publicUpload,
+        rateLimitPerHour,
       });
       return request.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
     }
@@ -382,17 +379,17 @@ export default {
     }
 
     if (pathname === "/llms.txt" && (request.method === "GET" || request.method === "HEAD")) {
-      const { limits, ttlPolicy, publicUpload, publicStatsEnabled } = getInstanceSummaries(env);
-      const md = renderLlmsTxt(origin, limits, ttlPolicy, publicUpload, publicStatsEnabled);
+      const { limits, ttlPolicy, rateLimitPerHour, publicStatsEnabled } = getInstanceSummaries(env);
+      const md = renderLlmsTxt(origin, limits, ttlPolicy, rateLimitPerHour, publicStatsEnabled);
       const res = markdownResponse(md, 200);
       return request.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
     }
 
     if (pathname === "/" && (request.method === "GET" || request.method === "HEAD")) {
-      const { limits, ttlPolicy, publicUpload, publicStatsEnabled } = getInstanceSummaries(env);
+      const { limits, ttlPolicy, rateLimitPerHour, publicStatsEnabled } = getInstanceSummaries(env);
       if (prefersMarkdown(request.headers.get("Accept"))) {
         const res = markdownResponse(
-          renderLlmsTxt(origin, limits, ttlPolicy, publicUpload, publicStatsEnabled),
+          renderLlmsTxt(origin, limits, ttlPolicy, rateLimitPerHour, publicStatsEnabled),
           200,
           { Vary: "Accept" },
         );
@@ -415,15 +412,10 @@ export default {
         cleanupSchedule: CLEANUP_SCHEDULE_LABEL,
         publicStatsEnabled,
         publicStats,
-        limits: {
-          maxDemoBytes: limits.maxDemoBytes,
-          maxFileBytes: limits.maxFileBytes,
-          maxFiles: limits.maxFiles,
-          maxRequestBytes: limits.maxRequestBytes,
-        },
+        limits,
         ttlPolicy,
-        publicUpload,
-        copyPrompt: buildCopyForAiPrompt(origin, publicUpload),
+        rateLimitPerHour,
+        copyPrompt: buildCopyForAiPrompt(origin),
       };
       const bootScript = `<script id="__EDGEDROP_BOOT__" type="application/json">${safeJsonForScript(bootPayload)}</script>`;
       const injectedHtml = rawHtml.includes("<!--__EDGEDROP_BOOT__-->")
@@ -453,23 +445,8 @@ export default {
 
     // 2. Remote MCP endpoint (/mcp)
     if (pathname === "/mcp") {
-      const isAdmin = await isAuthorized(request, env);
-      const publicUpload = getPublicUploadPolicy(env);
-      if (!isAdmin && publicUpload.mode !== "anonymous") {
-        return jsonResponse(
-          {
-            jsonrpc: "2.0",
-            id: null,
-            error: { code: -32001, message: "Unauthorized" },
-          },
-          401,
-        );
-      }
       if (request.method === "POST") {
-        const maxRequestBytes = isAdmin
-          ? getUploadLimits(env).maxRequestBytes
-          : publicUpload.maxRequestBytes;
-        const exceeded = checkContentLengthLimit(request, maxRequestBytes);
+        const exceeded = checkContentLengthLimit(request, getUploadLimits(env).maxRequestBytes);
         if (exceeded) {
           return jsonResponse(
             {
@@ -484,32 +461,14 @@ export default {
           );
         }
       }
-      return handleMcpRequest(request, env, origin, { isAdmin, publicUpload });
+      return handleMcpRequest(request, env, origin);
     }
 
-    // 3. Management API (/api/*)
+    // 3. Publish & Delete API (/api/*)
     if (pathname.startsWith("/api/")) {
-      const isAdmin = await isAuthorized(request, env);
-      const publicUpload = getPublicUploadPolicy(env);
-
-      // Admin-only routes are ALWAYS blocked for non-admin callers
-      if (
-        (pathname === "/api/demos" && request.method === "GET") ||
-        (pathname === "/api/cleanup" && request.method === "POST")
-      ) {
-        if (!isAdmin) {
-          return jsonResponse({ ok: false, error: "Unauthorized: admin API_TOKEN required" }, 401);
-        }
-      } else if (!isAdmin && publicUpload.mode !== "anonymous") {
-        return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
-      }
-
       try {
         if (pathname === "/api/publish" && request.method === "POST") {
-          const maxRequestBytes = isAdmin
-            ? getUploadLimits(env).maxRequestBytes
-            : publicUpload.maxRequestBytes;
-          const exceeded = checkContentLengthLimit(request, maxRequestBytes);
+          const exceeded = checkContentLengthLimit(request, getUploadLimits(env).maxRequestBytes);
           if (exceeded) {
             return jsonResponse(
               {
@@ -526,39 +485,18 @@ export default {
             return jsonResponse({ ok: false, error: "Invalid JSON body" }, 400);
           }
 
-          const actor = isAdmin
-            ? ({ role: "admin" } as const)
-            : await resolveAnonActor(request, publicUpload, {
-                checkRateLimit: true,
-                explicitPasscode: body?.passcode,
-                explicitEditToken: body?.editToken,
-              });
-          const result = await publishDemo(env, origin, body, actor);
-          return jsonResponse(result, 200);
-        }
-
-        if (pathname === "/api/demos" && request.method === "GET") {
-          const demos = await listDemos(env, origin);
-          return jsonResponse({ ok: true, count: demos.length, demos }, 200);
-        }
-
-        if (pathname === "/api/cleanup" && request.method === "POST") {
-          const result = await cleanupExpiredDemos(env, Date.now(), origin);
+          await enforcePublishRateLimit(request, env);
+          const editToken = extractEditToken(request, body?.editToken);
+          const result = await publishDemo(env, origin, body, editToken);
           return jsonResponse(result, 200);
         }
 
         const deleteMatch = /^\/api\/demos\/([^/]+)$/.exec(pathname);
         if (deleteMatch && request.method === "DELETE") {
           const slug = decodeURIComponent(deleteMatch[1]);
-          const actor = isAdmin
-            ? ({ role: "admin" } as const)
-            : await resolveAnonActor(request, publicUpload);
-          const result = await deleteDemo(env, slug, origin, actor);
+          const editToken = extractEditToken(request);
+          const result = await deleteDemo(env, slug, origin, editToken);
           return jsonResponse(result, 200);
-        }
-
-        if (!isAdmin) {
-          return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
         }
 
         return jsonResponse({ ok: false, error: "API route not found" }, 404);
@@ -571,29 +509,31 @@ export default {
       }
     }
 
-    // 4. Public demo routes: /:slug -> 302 /:slug/
-    const singleSegMatch = /^\/([^/]+)$/.exec(pathname);
-    if (singleSegMatch && (request.method === "GET" || request.method === "HEAD")) {
-      const slug = singleSegMatch[1];
-      if (validateSlug(slug)) {
+    // 4. Published Pages (/:slug, /:slug/, /:slug/_unlock, /:slug/<path>)
+    const bareSlugMatch = /^\/([^/]+)$/.exec(pathname);
+    if (bareSlugMatch) {
+      const slug = decodeURIComponent(bareSlugMatch[1]).toLowerCase();
+      if (validateSlug(slug) !== null) {
         return htmlResponse(renderNotFoundPage(pathname), 404);
       }
-      return new Response(null, {
-        status: 302,
-        headers: {
-          Location: `/${slug}/${url.search}`,
-          "Cache-Control": "no-store",
-        },
-      });
+      if (request.method === "GET" || request.method === "HEAD") {
+        const redirectUrl = new URL(`/${slug}/${url.search}`, request.url);
+        return Response.redirect(redirectUrl.toString(), 301);
+      }
+      return htmlResponse(renderBadRequestPage("Method not allowed"), 405);
     }
 
-    // 5. Public demo routes: /:slug/* and POST /:slug/_unlock
-    const demoMatch = /^\/([^/]+)\/(.*)$/.exec(pathname);
-    if (demoMatch) {
-      const slug = demoMatch[1];
-      const subPath = demoMatch[2];
+    const slugPathMatch = /^\/([^/]+)\/(.*)$/.exec(pathname);
+    if (slugPathMatch) {
+      let slug: string;
+      try {
+        slug = decodeURIComponent(slugPathMatch[1]).toLowerCase();
+      } catch {
+        return htmlResponse(renderBadRequestPage("Malformed URL encoding"), 400);
+      }
+      const subPath = slugPathMatch[2];
 
-      if (validateSlug(slug)) {
+      if (validateSlug(slug) !== null) {
         return htmlResponse(renderNotFoundPage(pathname), 404);
       }
 
@@ -611,11 +551,11 @@ export default {
     return htmlResponse(renderNotFoundPage(pathname), 404);
   },
 
-  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(
-      cleanupExpiredDemos(env).then((result) => {
+      cleanupExpiredDemos(env, Date.now(), DEFAULT_ORIGIN).then((res) => {
         console.log(
-          `[edgedrop] scheduled cleanup (${controller.cron}): scanned=${result.scannedDemos} expired=${result.expiredSlugs.length} deletedObjects=${result.deletedObjects}`,
+          `[edgedrop] cron cleanup scanned=${res.scannedDemos} expired=${res.expiredSlugs.length} deletedObjects=${res.deletedObjects}`,
         );
       }),
     );

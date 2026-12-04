@@ -14,7 +14,6 @@ import {
   renderNotFoundPage,
   renderUnlockPage,
 } from "./pages";
-import { consumeAnonRateLimit } from "./rateLimit";
 import {
   cleanupExpiredDemos,
   deleteDemo,
@@ -23,17 +22,13 @@ import {
   headDemoFile,
   listDemos,
   publishDemo,
-  ValidationError,
 } from "./storage";
 import type { Env, PublishRequest } from "./types";
 import {
+  checkContentLengthLimit,
   extractBearerToken,
-  extractEditToken,
-  extractPasscode,
+  getInstanceSummaries,
   getPublicUploadPolicy,
-  getPublicUploadSummary,
-  getTtlPolicy,
-  getTtlPolicySummary,
   getUploadLimits,
   guessContentType,
   hasRawPathTraversal,
@@ -42,11 +37,19 @@ import {
   markdownResponse,
   parseCookies,
   prefersMarkdown,
+  resolveAnonActor,
   sanitizeRelativePath,
   SERVICE_NAME,
   SERVICE_VERSION,
   validateSlug,
+  ValidationError,
 } from "./utils";
+import {
+  isImageEntry,
+  isMarkdownEntry,
+  renderImageViewerPage,
+  renderMarkdownViewerPage,
+} from "./viewer";
 
 async function isAuthorized(request: Request, env: Env): Promise<boolean> {
   if (!env.API_TOKEN || env.API_TOKEN.length === 0) {
@@ -141,20 +144,6 @@ async function handleUnlockPost(request: Request, env: Env, slug: string): Promi
   });
 }
 
-function checkContentLengthLimit(
-  request: Request,
-  maxRequestBytes: number,
-): { contentLength: number; maxRequestBytes: number } | null {
-  const raw = request.headers.get("Content-Length");
-  if (!raw) return null;
-  const contentLength = Number.parseInt(raw.trim(), 10);
-  if (!Number.isFinite(contentLength) || contentLength < 0) return null;
-  if (contentLength > maxRequestBytes) {
-    return { contentLength, maxRequestBytes };
-  }
-  return null;
-}
-
 async function handlePublicDemoGet(
   request: Request,
   env: Env,
@@ -235,10 +224,22 @@ async function handlePublicDemoGet(
     relPath = sanitized;
   }
 
+  const url = new URL(request.url);
+  const rawRequested = url.searchParams.get("raw") === "1";
+  const viewerKind =
+    !decodedSubPath && !rawRequested
+      ? isMarkdownEntry(relPath)
+        ? "markdown"
+        : isImageEntry(relPath)
+          ? "image"
+          : null
+      : null;
+
   const isHead = request.method === "HEAD";
-  const obj = isHead
-    ? await headDemoFile(env, slug, relPath)
-    : await getDemoFile(env, slug, relPath);
+  const needBody = !isHead && viewerKind !== "image";
+  const obj = needBody
+    ? await getDemoFile(env, slug, relPath)
+    : await headDemoFile(env, slug, relPath);
   if (!obj) {
     return htmlResponse(renderNotFoundPage(`/${slug}/${relPath}`), 404, {
       "X-Demo-Cache": "BYPASS",
@@ -265,7 +266,9 @@ async function handlePublicDemoGet(
     cacheControl = "public, max-age=60";
   }
 
-  const contentType = obj.httpMetadata?.contentType || guessContentType(relPath);
+  const contentType = viewerKind
+    ? "text/html; charset=utf-8"
+    : obj.httpMetadata?.contentType || guessContentType(relPath);
   const headers = new Headers({
     "Content-Type": contentType,
     "X-Content-Type-Options": "nosniff",
@@ -273,7 +276,7 @@ async function handlePublicDemoGet(
     "Cache-Control": cacheControl,
     "X-Demo-Cache": isCacheable ? "MISS" : "BYPASS",
   });
-  if (obj.httpEtag) {
+  if (!viewerKind && obj.httpEtag) {
     headers.set("ETag", obj.httpEtag);
   }
 
@@ -281,7 +284,26 @@ async function handlePublicDemoGet(
     return new Response(null, { status: 200, headers });
   }
 
-  const response = new Response((obj as R2ObjectBody).body, { status: 200, headers });
+  let body: BodyInit;
+  if (viewerKind === "markdown") {
+    const markdown = await (obj as R2ObjectBody).text();
+    body = renderMarkdownViewerPage({
+      title: meta.title,
+      entry: relPath,
+      bytes: obj.size,
+      markdown,
+    });
+  } else if (viewerKind === "image") {
+    body = renderImageViewerPage({
+      title: meta.title,
+      entry: relPath,
+      bytes: obj.size,
+    });
+  } else {
+    body = (obj as R2ObjectBody).body;
+  }
+
+  const response = new Response(body, { status: 200, headers });
   if (isCacheable && cache) {
     ctx.waitUntil(
       cache.put(cacheKey, response.clone()).catch(() => {
@@ -304,9 +326,7 @@ export default {
 
     // 1. Health & Landing & Static root utilities
     if (pathname === "/health" && (request.method === "GET" || request.method === "HEAD")) {
-      const limits = getUploadLimits(env);
-      const ttlPolicy = getTtlPolicySummary(getTtlPolicy(env));
-      const publicUpload = getPublicUploadSummary(getPublicUploadPolicy(env));
+      const { limits, ttlPolicy, publicUpload } = getInstanceSummaries(env);
       return jsonResponse({
         ok: true,
         service: SERVICE_NAME,
@@ -323,21 +343,14 @@ export default {
     }
 
     if (pathname === "/llms.txt" && (request.method === "GET" || request.method === "HEAD")) {
-      const limits = getUploadLimits(env);
-      const ttlPolicy = getTtlPolicySummary(getTtlPolicy(env));
-      const publicUpload = getPublicUploadSummary(getPublicUploadPolicy(env));
+      const { limits, ttlPolicy, publicUpload } = getInstanceSummaries(env);
       const md = renderLlmsTxt(origin, limits, ttlPolicy, publicUpload);
       const res = markdownResponse(md, 200);
-      if (request.method === "HEAD") {
-        return new Response(null, { status: res.status, headers: res.headers });
-      }
-      return res;
+      return request.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
     }
 
     if (pathname === "/" && (request.method === "GET" || request.method === "HEAD")) {
-      const limits = getUploadLimits(env);
-      const ttlPolicy = getTtlPolicySummary(getTtlPolicy(env));
-      const publicUpload = getPublicUploadSummary(getPublicUploadPolicy(env));
+      const { limits, ttlPolicy, publicUpload } = getInstanceSummaries(env);
       const res = prefersMarkdown(request.headers.get("Accept"))
         ? markdownResponse(renderLlmsTxt(origin, limits, ttlPolicy, publicUpload), 200, {
             Vary: "Accept",
@@ -346,10 +359,7 @@ export default {
             "Cache-Control": "public, max-age=60",
             Vary: "Accept",
           });
-      if (request.method === "HEAD") {
-        return new Response(null, { status: res.status, headers: res.headers });
-      }
-      return res;
+      return request.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
     }
 
     if (pathname === "/robots.txt" && request.method === "GET") {
@@ -441,42 +451,14 @@ export default {
             return jsonResponse({ ok: false, error: "Invalid JSON body" }, 400);
           }
 
-          if (isAdmin) {
-            const result = await publishDemo(env, origin, body, { role: "admin" });
-            return jsonResponse(result, 200);
-          }
-
-          if (publicUpload.passcode) {
-            const providedPasscode = extractPasscode(request, body?.passcode);
-            if (
-              !providedPasscode ||
-              !(await timingSafeEqualString(providedPasscode, publicUpload.passcode))
-            ) {
-              return jsonResponse(
-                {
-                  ok: false,
-                  error:
-                    "Unauthorized: valid passcode is required for anonymous publishing (provide X-Passcode header or passcode field).",
-                },
-                401,
-              );
-            }
-          }
-
-          const rl = await consumeAnonRateLimit(request, publicUpload.rateLimitPerHour);
-          if (!rl.allowed) {
-            return jsonResponse(
-              {
-                ok: false,
-                error: `Rate limit exceeded (${rl.limit}/hour per IP). Retry after ${rl.retryAfterSeconds}s.`,
-              },
-              429,
-              { "Retry-After": String(rl.retryAfterSeconds) },
-            );
-          }
-
-          const editToken = extractEditToken(request, body?.editToken);
-          const result = await publishDemo(env, origin, body, { role: "anonymous", editToken });
+          const actor = isAdmin
+            ? ({ role: "admin" } as const)
+            : await resolveAnonActor(request, publicUpload, {
+                checkRateLimit: true,
+                explicitPasscode: body?.passcode,
+                explicitEditToken: body?.editToken,
+              });
+          const result = await publishDemo(env, origin, body, actor);
           return jsonResponse(result, 200);
         }
 
@@ -493,27 +475,10 @@ export default {
         const deleteMatch = /^\/api\/demos\/([^/]+)$/.exec(pathname);
         if (deleteMatch && request.method === "DELETE") {
           const slug = decodeURIComponent(deleteMatch[1]);
-          if (isAdmin) {
-            const result = await deleteDemo(env, slug, origin, { role: "admin" });
-            return jsonResponse(result, 200);
-          }
-          if (publicUpload.passcode) {
-            const providedPasscode = extractPasscode(request);
-            if (
-              !providedPasscode ||
-              !(await timingSafeEqualString(providedPasscode, publicUpload.passcode))
-            ) {
-              return jsonResponse(
-                {
-                  ok: false,
-                  error: "Unauthorized: valid passcode is required (provide X-Passcode header).",
-                },
-                401,
-              );
-            }
-          }
-          const editToken = extractEditToken(request);
-          const result = await deleteDemo(env, slug, origin, { role: "anonymous", editToken });
+          const actor = isAdmin
+            ? ({ role: "admin" } as const)
+            : await resolveAnonActor(request, publicUpload);
+          const result = await deleteDemo(env, slug, origin, actor);
           return jsonResponse(result, 200);
         }
 
@@ -524,7 +489,7 @@ export default {
         return jsonResponse({ ok: false, error: "API route not found" }, 404);
       } catch (err) {
         if (err instanceof ValidationError) {
-          return jsonResponse({ ok: false, error: err.message }, err.status);
+          return jsonResponse({ ok: false, error: err.message }, err.status, err.headers);
         }
         const message = err instanceof Error ? err.message : "Internal server error";
         return jsonResponse({ ok: false, error: message }, 500);

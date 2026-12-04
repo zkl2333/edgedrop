@@ -1,13 +1,11 @@
-import { timingSafeEqualString } from "./crypto";
-import { consumeAnonRateLimit } from "./rateLimit";
-import { deleteDemo, listDemos, publishDemo, ValidationError } from "./storage";
+import { deleteDemo, listDemos, publishDemo } from "./storage";
 import type { AuthActor, Env, PublicUploadPolicy, PublishFileInput } from "./types";
 import {
-  extractEditToken,
-  extractPasscode,
   jsonResponse,
+  resolveAnonActor,
   SERVICE_NAME,
   SERVICE_VERSION,
+  ValidationError,
 } from "./utils";
 
 export interface McpAuthContext {
@@ -152,19 +150,25 @@ const MCP_TOOLS = [
   },
 ];
 
-async function assertAnonPasscode(
+function toolJsonResult(payload: unknown) {
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
+    structuredContent: payload,
+  };
+}
+
+async function resolveMcpActor(
   request: Request,
   authCtx: McpAuthContext,
-  explicitPasscode: unknown,
-): Promise<void> {
-  if (!authCtx.publicUpload.passcode) return;
-  const provided = extractPasscode(request, explicitPasscode);
-  if (!provided || !(await timingSafeEqualString(provided, authCtx.publicUpload.passcode))) {
-    throw new ValidationError(
-      "Unauthorized: valid passcode is required for anonymous mode (provide X-Passcode header or passcode argument).",
-      401,
-    );
-  }
+  args: Record<string, unknown>,
+  checkRateLimit: boolean,
+): Promise<AuthActor> {
+  if (authCtx.isAdmin) return { role: "admin" };
+  return resolveAnonActor(request, authCtx.publicUpload, {
+    checkRateLimit,
+    explicitPasscode: args.passcode,
+    explicitEditToken: args.editToken,
+  });
 }
 
 async function handleToolCall(
@@ -181,21 +185,7 @@ async function handleToolCall(
         if (typeof args.html !== "string" || args.html.length === 0) {
           throw new ValidationError("Argument 'html' must be a non-empty string");
         }
-        let actor: AuthActor = { role: "admin" };
-        if (!authCtx.isAdmin) {
-          await assertAnonPasscode(request, authCtx, args.passcode);
-          const rl = await consumeAnonRateLimit(request, authCtx.publicUpload.rateLimitPerHour);
-          if (!rl.allowed) {
-            throw new ValidationError(
-              `Rate limit exceeded (${rl.limit}/hour per IP). Retry after ${rl.retryAfterSeconds}s.`,
-              429,
-            );
-          }
-          actor = {
-            role: "anonymous",
-            editToken: extractEditToken(request, args.editToken),
-          };
-        }
+        const actor = await resolveMcpActor(request, authCtx, args, true);
         const result = await publishDemo(
           env,
           origin,
@@ -217,30 +207,13 @@ async function handleToolCall(
           },
           actor,
         );
-        return {
-          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-          structuredContent: result,
-        };
+        return toolJsonResult(result);
       }
       case "publish_files": {
         if (!Array.isArray(args.files)) {
           throw new ValidationError("Argument 'files' must be an array");
         }
-        let actor: AuthActor = { role: "admin" };
-        if (!authCtx.isAdmin) {
-          await assertAnonPasscode(request, authCtx, args.passcode);
-          const rl = await consumeAnonRateLimit(request, authCtx.publicUpload.rateLimitPerHour);
-          if (!rl.allowed) {
-            throw new ValidationError(
-              `Rate limit exceeded (${rl.limit}/hour per IP). Retry after ${rl.retryAfterSeconds}s.`,
-              429,
-            );
-          }
-          actor = {
-            role: "anonymous",
-            editToken: extractEditToken(request, args.editToken),
-          };
-        }
+        const actor = await resolveMcpActor(request, authCtx, args, true);
         const result = await publishDemo(
           env,
           origin,
@@ -255,10 +228,7 @@ async function handleToolCall(
           },
           actor,
         );
-        return {
-          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-          structuredContent: result,
-        };
+        return toolJsonResult(result);
       }
       case "list_demos": {
         if (!authCtx.isAdmin) {
@@ -268,29 +238,15 @@ async function handleToolCall(
           );
         }
         const demos = await listDemos(env, origin);
-        const payload = { ok: true, count: demos.length, demos };
-        return {
-          content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
-          structuredContent: payload,
-        };
+        return toolJsonResult({ ok: true, count: demos.length, demos });
       }
       case "delete_demo": {
         if (typeof args.slug !== "string" || !args.slug.trim()) {
           throw new ValidationError("Argument 'slug' is required");
         }
-        let actor: AuthActor = { role: "admin" };
-        if (!authCtx.isAdmin) {
-          await assertAnonPasscode(request, authCtx, args.passcode);
-          actor = {
-            role: "anonymous",
-            editToken: extractEditToken(request, args.editToken),
-          };
-        }
+        const actor = await resolveMcpActor(request, authCtx, args, false);
         const result = await deleteDemo(env, args.slug, origin, actor);
-        return {
-          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-          structuredContent: result,
-        };
+        return toolJsonResult(result);
       }
       default:
         return {

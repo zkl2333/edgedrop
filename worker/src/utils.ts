@@ -1,4 +1,7 @@
+import { timingSafeEqualString } from "./crypto";
+import { consumeAnonRateLimit } from "./rateLimit";
 import type {
+  AuthActor,
   Env,
   PublicUploadMode,
   PublicUploadPolicy,
@@ -9,7 +12,18 @@ import type {
 } from "./types";
 
 export const SERVICE_NAME = "demo-share";
-export const SERVICE_VERSION = "0.5.0";
+export const SERVICE_VERSION = "0.6.0";
+
+export class ValidationError extends Error {
+  readonly status: number;
+  readonly headers?: Record<string, string>;
+  constructor(message: string, status = 400, headers?: Record<string, string>) {
+    super(message);
+    this.name = "ValidationError";
+    this.status = status;
+    this.headers = headers;
+  }
+}
 
 export const DEFAULT_MAX_DEMO_BYTES = 20 * 1024 * 1024; // 20 MiB
 export const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MiB
@@ -281,6 +295,66 @@ export function getPublicUploadSummary(policy: PublicUploadPolicy): PublicUpload
     maxFileBytes: policy.maxFileBytes,
     maxFiles: policy.maxFiles,
     rateLimitPerHour: policy.rateLimitPerHour,
+  };
+}
+
+export function getInstanceSummaries(env: Env): {
+  limits: UploadLimits;
+  ttlPolicy: TtlPolicySummary;
+  publicUpload: PublicUploadSummary;
+} {
+  return {
+    limits: getUploadLimits(env),
+    ttlPolicy: getTtlPolicySummary(getTtlPolicy(env)),
+    publicUpload: getPublicUploadSummary(getPublicUploadPolicy(env)),
+  };
+}
+
+export function checkContentLengthLimit(
+  request: Request,
+  maxRequestBytes: number,
+): { contentLength: number; maxRequestBytes: number } | null {
+  const raw = request.headers.get("Content-Length");
+  if (!raw) return null;
+  const contentLength = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(contentLength) || contentLength < 0) return null;
+  if (contentLength > maxRequestBytes) {
+    return { contentLength, maxRequestBytes };
+  }
+  return null;
+}
+
+export async function resolveAnonActor(
+  request: Request,
+  publicUpload: PublicUploadPolicy,
+  opts: {
+    checkRateLimit?: boolean;
+    explicitPasscode?: unknown;
+    explicitEditToken?: unknown;
+  } = {},
+): Promise<AuthActor> {
+  if (publicUpload.passcode) {
+    const provided = extractPasscode(request, opts.explicitPasscode);
+    if (!provided || !(await timingSafeEqualString(provided, publicUpload.passcode))) {
+      throw new ValidationError(
+        "Unauthorized: valid passcode is required for anonymous mode (provide X-Passcode header or passcode field).",
+        401,
+      );
+    }
+  }
+  if (opts.checkRateLimit) {
+    const rl = await consumeAnonRateLimit(request, publicUpload.rateLimitPerHour);
+    if (!rl.allowed) {
+      throw new ValidationError(
+        `Rate limit exceeded (${rl.limit}/hour per IP). Retry after ${rl.retryAfterSeconds}s.`,
+        429,
+        { "Retry-After": String(rl.retryAfterSeconds) },
+      );
+    }
+  }
+  return {
+    role: "anonymous",
+    editToken: extractEditToken(request, opts.explicitEditToken),
   };
 }
 

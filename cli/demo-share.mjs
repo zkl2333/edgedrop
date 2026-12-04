@@ -38,15 +38,21 @@ const TEXT_EXTENSIONS = new Set([
 ]);
 
 function printHelp() {
-  console.log(`demo-share - Publish static HTML/dir demos to Cloudflare Worker + R2
+  console.log(`demo-share - Publish HTML, Markdown, images, or static dirs to Cloudflare Workers + R2
 
 Usage:
-  demo-share <file.html | dir> [options]
-  demo-share publish <file.html | dir> [options]
+  demo-share <file | dir> [options]
+  demo-share publish <file | dir> [options]
   demo-share list [--url <baseUrl>] [--json]
   demo-share delete <slug> [options]
   demo-share check <file.html | dir> [--json]
   demo-share --help
+
+Supported Single Files:
+  .html / .htm                        Mapped to index.html and served directly
+  .md / .markdown                     Preserves filename; auto-renders reader (?raw=1 for raw Markdown)
+  .png / .jpg / .jpeg / .webp / .gif / .svg
+                                      Preserves filename; auto-renders canvas (?raw=1 for raw image)
 
 Publish / Delete Options:
   --url <baseUrl>        Target demo-share service URL (enables tokenless anonymous publish without config.json)
@@ -60,8 +66,10 @@ Publish / Delete Options:
   --clear-password       Remove password protection when updating an existing slug
   --json                 Output raw JSON response
 
-Tokenless Anonymous Examples:
+Examples:
   demo-share ./prototype.html --url https://demo.example.com
+  demo-share ./report.md --title "Design Review"
+  demo-share ./mockup.png --ttl 7d
   demo-share ./prototype.html --url https://demo.example.com --slug <returned-slug>
   demo-share delete <returned-slug> --url https://demo.example.com
 
@@ -304,6 +312,17 @@ function isLikelyText(relPath, buf) {
   return false;
 }
 
+function sanitizeSingleFileName(baseName) {
+  let cleaned = String(baseName || "")
+    .trim()
+    .replace(/[\x00-\x1f\x7f\\/]+/g, "-")
+    .replace(/^\.+/, "");
+  if (!cleaned || cleaned === "_meta.json" || cleaned === "_unlock") {
+    throw new Error(`Invalid single file name: ${baseName}`);
+  }
+  return cleaned;
+}
+
 async function collectFiles(targetPath, explicitEntry) {
   const absTarget = path.resolve(targetPath);
   const stat = await fsp.stat(absTarget).catch(() => null);
@@ -315,10 +334,9 @@ async function collectFiles(targetPath, explicitEntry) {
     const buf = await fsp.readFile(absTarget);
     const baseName = path.basename(absTarget);
     const isHtml = /\.html?$/i.test(baseName);
-    let uploadPath = baseName;
-    if (!explicitEntry && isHtml && baseName.toLowerCase() !== "index.html") {
-      uploadPath = "index.html";
-    }
+    const cleanName = sanitizeSingleFileName(baseName);
+    const uploadPath =
+      !explicitEntry && isHtml && cleanName.toLowerCase() !== "index.html" ? "index.html" : cleanName;
     const text = isLikelyText(uploadPath, buf);
     return {
       files: [
@@ -695,7 +713,7 @@ async function main() {
     await cmdCheck(positionals[1], opts);
   } else if (cmd === "publish") {
     if (!positionals[1]) {
-      throw new Error("Usage: demo-share publish <file.html | dir> [options]");
+      throw new Error("Usage: demo-share publish <file | dir> [options]");
     }
     await cmdPublish(positionals[1], opts);
   } else {

@@ -1,22 +1,28 @@
 ---
 name: demo-share
-description: Publish and manage static HTML or multi-file web demos on a demo-share instance via the local demo-share CLI (supporting both admin API_TOKEN mode and v0.5.0 tokenless anonymous/passcode mode with scoped editToken). Use whenever the user wants to share an interactive prototype, HTML page, report, or frontend build as a live HTTPS link.
+description: Publish and manage static HTML, Markdown (.md), images, or multi-file web demos on a demo-share instance via the local demo-share CLI (supporting both admin API_TOKEN mode and tokenless anonymous/passcode mode with scoped editToken). Use whenever the user wants to share an interactive prototype, HTML page, Markdown report, image, or frontend build as a live HTTPS link.
 ---
 
 # demo-share
 
-Use the `demo-share` CLI (`~/.local/bin/demo-share` or `demo-share` in `PATH`) to publish static HTML files or directories to a Cloudflare Workers + R2 `demo-share` instance (e.g. `https://demo.example.com/<slug>/`).
+Use the `demo-share` CLI (`~/.local/bin/demo-share` or `demo-share` in `PATH`) to publish HTML files, Markdown documents, images, or static directories to a Cloudflare Workers + R2 `demo-share` instance (e.g. `https://demo.example.com/<slug>/`).
 
 ## When to Use
 
-- The user asks to share, host, or send a live link for an HTML prototype, interactive visualization, single-file demo, or static frontend build folder.
-- You want to update a previously shared demo in place without changing its URL.
+- The user asks to share, host, or send a live link for an HTML prototype, interactive visualization, Markdown report/notes (`.md` / `.markdown`), image (`.png` / `.jpg` / `.jpeg` / `.webp` / `.gif` / `.svg`), or static frontend build folder.
+- You want to update a previously shared artifact in place without changing its URL (`--slug`).
 - You need a temporary link (`--ttl`) or a password-gated link (`--password`).
 - You want a quick tokenless anonymous publish to a public `demo-share` instance (`--url <instance-url>`).
 
+## Auto-Viewer for Markdown & Images
+
+- Single `.html` / `.htm` files are mapped to `index.html` and served directly.
+- Single `.md` / `.markdown` files and images (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.svg`) preserve their sanitized original filename as `entry`.
+- Visiting `GET /:slug/` automatically renders an inline, XSS-safe Markdown reader or interactive image canvas; appending `?raw=1` (or fetching `GET /:slug/<filename>`) always returns the raw file bytes with its original MIME type.
+
 ## Pre-Publish Checklist (Especially for Visitors in China)
 
-Before publishing a demo meant for visitors in restricted or high-latency network environments:
+Before publishing an HTML demo meant for visitors in restricted or high-latency network environments:
 
 1. **Avoid slow or blocked overseas CDNs**:
    - Do **not** depend on `fonts.googleapis.com`, `fonts.gstatic.com`, `unpkg.com`, `cdn.tailwindcss.com`, or `ajax.googleapis.com`.
@@ -39,26 +45,24 @@ demo-share delete <returned-slug> --url https://demo.example.com
 demo-share ./demo.html --url https://demo.example.com --passcode <passcode>
 demo-share delete <returned-slug> --url https://demo.example.com --edit-token <dse_...>
 
-# 2. Admin publish of a single HTML file (auto-generates random slug; non-index.html maps to index.html)
+# 2. Admin publish: HTML, Markdown (auto-reader), Image (auto-canvas), or directory
 demo-share ./demo.html --title "Interactive Prototype"
-
-# 3. Admin publish with a readable slug (or update the same URL in place later)
+demo-share ./report.md --title "Architecture Review"
+demo-share ./mockup.png --ttl 7d
 demo-share ./demo.html --slug my-proto --title "My Prototype v2"
-
-# 4. Publish a multi-file directory (skips .git, node_modules, .DS_Store)
 demo-share ./dist --slug dashboard-poc --entry index.html
 
-# 5. Publish with TTL expiration (s, m, h, d, or never; omitted uses server DEFAULT_TTL or ANON_MAX_TTL)
+# 3. Publish with TTL expiration (s, m, h, d, or never; omitted uses server DEFAULT_TTL or ANON_MAX_TTL)
 demo-share ./preview.html --slug sprint-review --ttl 7d
 
-# 6. Publish with password protection (and clear it later if needed)
+# 4. Publish with password protection (and clear it later if needed)
 demo-share ./secret.html --slug client-preview --password "your-passphrase"
 demo-share ./secret.html --slug client-preview --clear-password
 
-# 7. Local check for slow CDN links (no network upload)
+# 5. Local check for slow CDN links (no network upload)
 demo-share check ./dist
 
-# 8. List (admin only) & delete published demos
+# 6. List (admin only) & delete published demos
 demo-share list
 demo-share delete my-proto
 

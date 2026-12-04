@@ -22,18 +22,25 @@ import {
   sanitizeRelativePath,
   scanSlowCdns,
   validateSlug,
+  ValidationError,
 } from "./utils";
+
+export { ValidationError } from "./utils";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8");
 
-export class ValidationError extends Error {
-  readonly status: number;
-  constructor(message: string, status = 400) {
-    super(message);
-    this.name = "ValidationError";
-    this.status = status;
+function collectDemoPaths(
+  meta: Pick<DemoMeta, "entry" | "files"> | null | undefined,
+  extraPaths: Iterable<string> = [],
+): Set<string> {
+  const paths = new Set<string>(["index.html"]);
+  if (meta?.entry) paths.add(meta.entry);
+  if (Array.isArray(meta?.files)) {
+    for (const f of meta.files) paths.add(f.path);
   }
+  for (const p of extraPaths) paths.add(p);
+  return paths;
 }
 
 export function metaKey(slug: string): string {
@@ -419,15 +426,7 @@ export async function publishDemo(
   });
 
   // Synchronously purge edge cache for old + new URLs in this POP
-  const pathsToPurge = new Set<string>(["index.html", entry]);
-  for (const f of prepared) pathsToPurge.add(f.path);
-  for (const rel of staleRelPaths) pathsToPurge.add(rel);
-  if (existingMeta) {
-    if (existingMeta.entry) pathsToPurge.add(existingMeta.entry);
-    if (Array.isArray(existingMeta.files)) {
-      for (const f of existingMeta.files) pathsToPurge.add(f.path);
-    }
-  }
+  const pathsToPurge = collectDemoPaths(existingMeta, [entry, ...prepared.map((f) => f.path), ...staleRelPaths]);
   await purgeDemoCache(origin, slug, pathsToPurge);
 
   const cleanOrigin = origin.replace(/\/+$/, "");
@@ -521,17 +520,10 @@ export async function deleteDemo(
     await env.DEMOS.delete(keys.slice(i, i + 500));
   }
 
-  const pathsToPurge = new Set<string>(["index.html"]);
-  if (existingMeta?.entry) pathsToPurge.add(existingMeta.entry);
-  if (Array.isArray(existingMeta?.files)) {
-    for (const f of existingMeta.files) pathsToPurge.add(f.path);
-  }
-  for (const key of keys) {
-    if (key.startsWith(filesPrefix)) {
-      pathsToPurge.add(key.slice(filesPrefix.length));
-    }
-  }
-  await purgeDemoCache(origin, slug, pathsToPurge);
+  const keyFilePaths = keys
+    .filter((k) => k.startsWith(filesPrefix))
+    .map((k) => k.slice(filesPrefix.length));
+  await purgeDemoCache(origin, slug, collectDemoPaths(existingMeta, keyFilePaths));
 
   return {
     ok: true,
@@ -562,11 +554,7 @@ export async function cleanupExpiredDemos(
       const slug = meta.slug || (keyMatch ? keyMatch[1] : "");
       if (!slug) return;
 
-      const paths = new Set<string>(["index.html"]);
-      if (meta.entry) paths.add(meta.entry);
-      if (Array.isArray(meta.files)) {
-        for (const f of meta.files) paths.add(f.path);
-      }
+      const paths = collectDemoPaths(meta);
       expiredEntries.push({ slug, paths });
     } catch {
       // ignore corrupted meta

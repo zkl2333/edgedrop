@@ -7,7 +7,8 @@ function encodeRelativePath(relPath: string): string {
 
 export function buildCanonicalCacheKey(requestUrl: string): Request {
   const parsed = new URL(requestUrl);
-  const canonicalUrl = `${parsed.origin}${parsed.pathname}`;
+  const rawSuffix = parsed.searchParams.get("raw") === "1" ? "?raw=1" : "";
+  const canonicalUrl = `${parsed.origin}${parsed.pathname}${rawSuffix}`;
   return new Request(canonicalUrl, { method: "GET" });
 }
 
@@ -15,6 +16,7 @@ export function buildDemoCacheUrls(origin: string, slug: string, filePaths: Iter
   const cleanOrigin = origin.replace(/\/+$/, "");
   const urls = new Set<string>();
   urls.add(`${cleanOrigin}/${slug}/`);
+  urls.add(`${cleanOrigin}/${slug}/?raw=1`);
 
   for (const rawPath of filePaths) {
     if (!rawPath) continue;

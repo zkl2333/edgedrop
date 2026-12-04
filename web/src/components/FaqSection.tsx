@@ -18,20 +18,22 @@ export function FaqSection({ boot }: FaqSectionProps) {
     boot.publicUpload.rateLimitPerHour > 0
       ? `${boot.publicUpload.rateLimitPerHour} 次/小时/IP`
       : "不限频";
-  const anonPassText = boot.publicUpload.requiresPasscode ? "需暗号" : "免暗号";
+  const anonAccessDesc = boot.publicUpload.requiresPasscode
+    ? `可以。本站点启用了访问暗号，发布时附上暗号即可免注册生成随机 8 位短链；单次上限 ${anonMaxDemoText} / 单文件 ${anonMaxFileText} / 最多 ${boot.publicUpload.maxFiles} 个文件 / 保留 ${boot.publicUpload.maxTtl}（限频 ${anonRateText}），并返回一次性 editToken 用于原地更新或删除。`
+    : `可以。默认无需注册账号或配置 Token，直接发布即可拿到随机 8 位短链；每次发布保留 ${boot.publicUpload.maxTtl}（单次上限 ${anonMaxDemoText} / 单文件 ${anonMaxFileText} / 最多 ${boot.publicUpload.maxFiles} 个文件，限频 ${anonRateText}），并返回一次性 editToken 供原作者原地更新或删除。`;
 
   const items = [
     {
       value: "what-is",
-      q: "demo-share 是什么？跟 here.now 有什么区别？",
-      a: "demo-share 是一套 MIT 协议全栈开源的自托管 AI 产物分享站，运行在你自己的 Cloudflare Workers + R2 与自有域名上（Cloudflare 免费额度 $0 起步）。除了极简出链体验，它原生自带 Remote MCP、单页 HMAC 密码门禁、Markdown/图片自动阅读器以及面向国内访问的慢 CDN 体检。",
+      q: "demo-share 是什么？",
+      a: "demo-share 是一套 MIT 协议开源的自托管 AI 产物分享站，3 分钟即可部署到你自己的 Cloudflare Workers + R2 与自有域名（Cloudflare 免费额度 $0 起步）。原生自带 Remote MCP、零依赖 CLI、单页 HMAC 密码门禁、Markdown/图片自动阅读器以及国内慢 CDN 体检。",
     },
     {
       value: "anonymous",
       q: "不登录、不填 Token 真的能直接发吗？",
       a: isAnon
-        ? `可以。当前实例已开启免 Token 匿名发布（${anonPassText}）：无需注册或配置 API Token，即可生成随机 8 位短链；单次上限 ${anonMaxDemoText} / 单文件 ${anonMaxFileText} / 最多 ${boot.publicUpload.maxFiles} 个文件 / 最长保留 ${boot.publicUpload.maxTtl}（限频 ${anonRateText}），并返回一次性 editToken 用于同设备安全更新或删除。`
-        : '当前实例已开启私有管理员模式（PUBLIC_UPLOAD = "off"），所有发布与管理接口均需管理员 API_TOKEN。若需要免 Token 匿名试玩，可在你自建部署的实例中通过环境变量开启 PUBLIC_UPLOAD = "anonymous"。',
+        ? anonAccessDesc
+        : "本站点仅对已授权用户开放发布，需配置管理员 API_TOKEN。如希望免登录试玩，可在自建部署时开启匿名发布模式。",
     },
     {
       value: "file-types",

@@ -64,7 +64,9 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
     boot.publicUpload.rateLimitPerHour > 0
       ? `${boot.publicUpload.rateLimitPerHour} 次/小时/IP`
       : "不限频";
-  const anonPassText = boot.publicUpload.requiresPasscode ? "需暗号" : "免暗号";
+  const anonRateValue = boot.publicUpload.requiresPasscode
+    ? `${anonRateText} · 需访问暗号`
+    : anonRateText;
 
   const allowText = boot.ttlPolicy.allowPermanent ? "允许永久" : "禁止永久";
   const pinnedNote =
@@ -203,8 +205,10 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
                 </h3>
                 <p className="mt-2 mb-5 text-sm leading-relaxed text-muted-foreground">
                   {isAnon
-                    ? "当前实例已开放匿名通道，无需申请账号或 Token，每次创建自动签发一次性 editToken（仅存加盐 SHA-256 哈希），安全隔离。"
-                    : "当前实例已关闭匿名发布（PUBLIC_UPLOAD = off），所有上传与列表接口均由管理员 API_TOKEN 守护。"}
+                    ? boot.publicUpload.requiresPasscode
+                      ? "无需注册账号，凭访问暗号即可直接发布；每次创建自动签发一次性 editToken（仅存加盐 SHA-256 哈希），彼此隔离。"
+                      : "无需注册账号或配置 Token，直接发布即出链；每次创建自动签发一次性 editToken（仅存加盐 SHA-256 哈希），彼此隔离。"
+                    : "仅对管理员开放发布与管理，所有上传与列表接口均由 API_TOKEN 守护。"}
                 </p>
 
                 <div className="grid gap-2">
@@ -219,8 +223,8 @@ export function FeaturesSection({ boot, onCopy }: FeaturesSectionProps) {
                         value={`${anonMaxDemoText} / 单文件 ${anonMaxFileText} / ${boot.publicUpload.maxFiles} 文件`}
                       />
                       <QuotaRow
-                        label="防刷与准入"
-                        value={`${anonRateText} · ${anonPassText}`}
+                        label={boot.publicUpload.requiresPasscode ? "限频与准入" : "频率限制"}
+                        value={anonRateValue}
                       />
                       <QuotaRow
                         label="更新隔离"

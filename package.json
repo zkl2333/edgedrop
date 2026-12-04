@@ -1,6 +1,6 @@
 {
   "name": "demo-share",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Self-hosted AI HTML demo & static artifact publisher on Cloudflare Workers + R2 with Remote MCP, zero-dep CLI, and Agent Skill",
   "type": "module",
   "license": "MIT",
@@ -12,9 +12,11 @@
   },
   "scripts": {
     "setup": "node scripts/setup.mjs",
-    "deploy": "npm --prefix worker run deploy",
-    "typecheck": "npm --prefix worker run typecheck",
-    "dev": "npm --prefix worker run dev"
+    "build:web": "npm --prefix web run build",
+    "deploy": "npm run build:web && npm --prefix worker run deploy",
+    "typecheck": "npm --prefix web run typecheck && npm --prefix worker run typecheck",
+    "dev": "npm --prefix worker run dev",
+    "dev:web": "npm --prefix web run dev"
   },
   "repository": {
     "type": "git",

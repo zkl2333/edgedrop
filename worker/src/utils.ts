@@ -12,7 +12,7 @@ import type {
 } from "./types";
 
 export const SERVICE_NAME = "demo-share";
-export const SERVICE_VERSION = "0.6.0";
+export const SERVICE_VERSION = "0.7.0";
 
 export class ValidationError extends Error {
   readonly status: number;

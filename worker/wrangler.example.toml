@@ -10,6 +10,11 @@ routes = [
   { pattern = "demo.example.com", custom_domain = true }
 ]
 
+[assets]
+directory = "../web/dist"
+binding = "ASSETS"
+run_worker_first = true
+
 [[r2_buckets]]
 binding = "DEMOS"
 bucket_name = "demo-share"

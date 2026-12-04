@@ -46,10 +46,18 @@ flowchart LR
 
 ```text
 demo-share/
+├── web/                        # Homepage app (React 19 + Tailwind CSS v4 + shadcn/ui Base UI + Lucide)
+│   ├── src/
+│   │   ├── components/         # Interactive showcase, feature tabs, FAQ accordion & UI primitives
+│   │   ├── lib/                # Boot payload reader & formatting helpers
+│   │   ├── App.tsx             # Landing page layout & interactions
+│   │   └── index.css           # Tailwind v4 design tokens (zero external fonts/CDNs)
+│   ├── components.json         # shadcn/ui (Base UI + Tailwind v4) config
+│   ├── vite.config.ts          # Builds static assets into dist/_home/*
+│   └── package.json
 ├── worker/                     # Cloudflare Worker (TypeScript, zero runtime deps)
 │   ├── src/
-│   │   ├── index.ts            # Router: /, /llms.txt, Edge Cache, Auto-Viewer, unlock, /api/*, /mcp, Cron
-│   │   ├── homePage.ts         # Native human & AI guide at GET / (zero external CDN, live policy & tabs)
+│   │   ├── index.ts            # Router: /, /_home/* assets, /llms.txt, Edge Cache, Auto-Viewer, /api/*, /mcp, Cron
 │   │   ├── llms.ts             # Native GET /llms.txt Markdown guide for AI agents (dynamic origin/limits/TTL)
 │   │   ├── viewer.ts           # Inline XSS-safe Markdown reader & interactive image previewer (?raw=1 bypass)
 │   │   ├── cache.ts            # Cloudflare caches.default canonical keys (incl. ?raw=1) & active purge
@@ -251,7 +259,7 @@ Example `GET /health` response:
 {
   "ok": true,
   "service": "demo-share",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "limits": {
     "maxDemoBytes": 20971520,
     "maxFileBytes": 10485760,
@@ -293,9 +301,11 @@ Example `GET /health` response:
 ## Development
 
 ```bash
-npm run typecheck   # Type-check Worker TypeScript
+npm run typecheck   # Type-check web & Worker TypeScript
+npm run build:web   # Build homepage static assets into web/dist/_home/*
 npm run dev         # Run local Wrangler dev server
-npm run deploy      # Deploy Worker to Cloudflare
+npm run dev:web     # Run Vite dev server for homepage UI
+npm run deploy      # Build web assets and deploy Worker to Cloudflare
 ```
 
 ## License

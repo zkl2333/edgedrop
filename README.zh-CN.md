@@ -46,10 +46,18 @@ flowchart LR
 
 ```text
 demo-share/
+├── web/                        # 官网引导页（React 19 + Tailwind CSS v4 + shadcn/ui Base UI + Lucide）
+│   ├── src/
+│   │   ├── components/         # 交互演示窗、特性 Tabs、FAQ 折叠手风琴与 UI 基础组件
+│   │   ├── lib/                # 首屏注入配置读取与格式化工具
+│   │   ├── App.tsx             # 首页主布局与交互逻辑
+│   │   └── index.css           # Tailwind v4 设计变量（零外部字体/CDN）
+│   ├── components.json         # shadcn/ui（Base UI + Tailwind v4）配置
+│   ├── vite.config.ts          # 静态资源打包至 dist/_home/*
+│   └── package.json
 ├── worker/                     # Cloudflare Worker（TypeScript，零运行时依赖）
 │   ├── src/
-│   │   ├── index.ts            # 路由分发：/、/llms.txt、Edge Cache、自动预览、解锁、/api/*、/mcp 与 Cron
-│   │   ├── homePage.ts         # 原生人机引导首页 GET /（零外链，实时策略与 Tab 切换）
+│   │   ├── index.ts            # 路由分发：/、/_home/* 资产、/llms.txt、Edge Cache、自动预览、/api/*、/mcp 与 Cron
 │   │   ├── llms.ts             # 原生 GET /llms.txt（AI Agent 直读 Markdown 规范端点）
 │   │   ├── viewer.ts           # 纯内联防 XSS 的 Markdown 阅读页与图片画布预览（?raw=1 跳过）
 │   │   ├── cache.ts            # Cloudflare caches.default 规范键（区分 ?raw=1）与主动失效
@@ -251,7 +259,7 @@ Skill 源码位于 [`skills/demo-share/SKILL.md`](./skills/demo-share/SKILL.md)�
 {
   "ok": true,
   "service": "demo-share",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "limits": {
     "maxDemoBytes": 20971520,
     "maxFileBytes": 10485760,
@@ -293,9 +301,11 @@ Skill 源码位于 [`skills/demo-share/SKILL.md`](./skills/demo-share/SKILL.md)�
 ## 本地开发
 
 ```bash
-npm run typecheck   # Worker TypeScript 类型检查
+npm run typecheck   # 同时校验 web 与 Worker TypeScript 类型
+npm run build:web   # 构建首页静态资源到 web/dist/_home/*
 npm run dev         # 启动本地 Wrangler 开发服务
-npm run deploy      # 部署 Worker 至 Cloudflare
+npm run dev:web     # 启动首页 Vite 本地开发预览
+npm run deploy      # 构建前端资产并部署 Worker 至 Cloudflare
 ```
 
 ## 开源协议

@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "..");
+const WEB_DIR = path.join(REPO_ROOT, "web");
 const WORKER_DIR = path.join(REPO_ROOT, "worker");
 const EXAMPLE_TOML_PATH = path.join(WORKER_DIR, "wrangler.example.toml");
 const WRANGLER_TOML_PATH = path.join(WORKER_DIR, "wrangler.toml");
@@ -305,21 +306,22 @@ async function main() {
     console.log(`  Install Skill: ${installSkill ? skillDestPath : "skipped"}`);
 
     console.log("\nPlanned steps:");
-    console.log(`  1. Ensure worker dependencies are installed in ${WORKER_DIR} (npm install if needed)`);
-    console.log("  2. Verify Cloudflare authentication (`npx wrangler whoami`)");
-    console.log(`  3. Write ${WRANGLER_TOML_PATH} from worker/wrangler.example.toml (PUBLIC_UPLOAD = "${publicUpload}")`);
-    console.log(`  4. Create R2 bucket "${bucketName}" (\`npx wrangler r2 bucket create ${bucketName}\`, idempotent if exists)`);
-    console.log("  5. Generate 32-byte random hex API_TOKEN (never printed) and upload via stdin to `npx wrangler secret put API_TOKEN`");
+    console.log(`  1. Ensure web & worker dependencies are installed in ${WEB_DIR} and ${WORKER_DIR} (npm install if needed)`);
+    console.log(`  2. Build homepage static assets in ${WEB_DIR} (\`npm run build:web\`)`);
+    console.log("  3. Verify Cloudflare authentication (`npx wrangler whoami`)");
+    console.log(`  4. Write ${WRANGLER_TOML_PATH} from worker/wrangler.example.toml (PUBLIC_UPLOAD = "${publicUpload}")`);
+    console.log(`  5. Create R2 bucket "${bucketName}" (\`npx wrangler r2 bucket create ${bucketName}\`, idempotent if exists)`);
+    console.log("  6. Generate 32-byte random hex API_TOKEN (never printed) and upload via stdin to `npx wrangler secret put API_TOKEN`");
     if (passcode) {
       console.log("     Upload provided passcode (never printed or written to wrangler.toml) via stdin to `npx wrangler secret put ANON_PASSCODE`");
     }
-    console.log(`  6. Write ${configPath} (mode 0600) with { "url": "${serviceUrl}", "token": "<generated>" }`);
-    console.log("  7. Deploy Worker (`npx wrangler deploy`)");
+    console.log(`  7. Write ${configPath} (mode 0600) with { "url": "${serviceUrl}", "token": "<generated>" }`);
+    console.log("  8. Deploy Worker & Static Assets (`npx wrangler deploy`)");
     if (installCli) {
-      console.log(`  8. Symlink ${cliSymlinkPath} -> ${CLI_ENTRY_PATH}`);
+      console.log(`  9. Symlink ${cliSymlinkPath} -> ${CLI_ENTRY_PATH}`);
     }
     if (installSkill) {
-      console.log(`  9. Copy ${SKILL_SRC_PATH} -> ${skillDestPath}`);
+      console.log(`  10. Copy ${SKILL_SRC_PATH} -> ${skillDestPath}`);
     }
 
     console.log("\nPreview of worker/wrangler.toml:");
@@ -330,19 +332,35 @@ async function main() {
     return;
   }
 
-  // Step 1: Ensure worker dependencies
+  // Step 1: Ensure web & worker dependencies and build web assets
+  if (!fs.existsSync(path.join(WEB_DIR, "node_modules"))) {
+    console.log("\n[1/8] Installing web dependencies...");
+    const webNpmRes = runCommand("npm", ["install"], { cwd: WEB_DIR });
+    if (webNpmRes.status !== 0) {
+      throw new Error("Failed to install web dependencies (`npm install`).");
+    }
+  } else {
+    console.log("\n[1/8] Web dependencies already installed.");
+  }
+
   if (!fs.existsSync(path.join(WORKER_DIR, "node_modules"))) {
-    console.log("\n[1/7] Installing worker dependencies...");
+    console.log("\n[2/8] Installing worker dependencies...");
     const npmRes = runCommand("npm", ["install"], { cwd: WORKER_DIR });
     if (npmRes.status !== 0) {
       throw new Error("Failed to install worker dependencies (`npm install`).");
     }
   } else {
-    console.log("\n[1/7] Worker dependencies already installed.");
+    console.log("\n[2/8] Worker dependencies already installed.");
   }
 
-  // Step 2: Check Cloudflare authentication
-  console.log("\n[2/7] Checking Cloudflare login (`npx wrangler whoami`)...");
+  console.log("\n[3/8] Building homepage static assets (`npm run build:web`)...");
+  const buildWebRes = runCommand("npm", ["run", "build:web"], { cwd: REPO_ROOT });
+  if (buildWebRes.status !== 0) {
+    throw new Error("Failed to build homepage static assets (`npm run build:web`).");
+  }
+
+  // Step 4: Check Cloudflare authentication
+  console.log("\n[4/8] Checking Cloudflare login (`npx wrangler whoami`)...");
   const whoami = runCommand("npx", ["wrangler", "whoami"], { cwd: WORKER_DIR, capture: true });
   if (whoami.status !== 0) {
     throw new Error(
@@ -351,13 +369,13 @@ async function main() {
   }
   console.log("  Cloudflare account authenticated.");
 
-  // Step 3: Write worker/wrangler.toml
-  console.log(`\n[3/7] Writing ${WRANGLER_TOML_PATH}...`);
+  // Step 5: Write worker/wrangler.toml
+  console.log(`\n[5/8] Writing ${WRANGLER_TOML_PATH}...`);
   fs.writeFileSync(WRANGLER_TOML_PATH, renderedToml, "utf8");
   console.log("  worker/wrangler.toml generated (gitignored).");
 
-  // Step 4: Create R2 bucket (idempotent)
-  console.log(`\n[4/7] Ensuring R2 bucket "${bucketName}" exists...`);
+  // Step 6: Create R2 bucket (idempotent)
+  console.log(`\n[6/8] Ensuring R2 bucket "${bucketName}" exists...`);
   const r2Res = runCommand("npx", ["wrangler", "r2", "bucket", "create", bucketName], {
     cwd: WORKER_DIR,
     capture: true,
@@ -373,8 +391,8 @@ async function main() {
     }
   }
 
-  // Step 5: Generate token, set Worker secret via stdin, write local config (0600)
-  console.log("\n[5/7] Generating API_TOKEN and configuring Worker secret + local config...");
+  // Step 7: Generate token, set Worker secret via stdin, write local config (0600)
+  console.log("\n[7/8] Generating API_TOKEN and configuring Worker secret + local config...");
   const apiToken = crypto.randomBytes(32).toString("hex");
   const secretRes = runCommand("npx", ["wrangler", "secret", "put", "API_TOKEN"], {
     cwd: WORKER_DIR,
@@ -403,15 +421,15 @@ async function main() {
   fs.chmodSync(configPath, 0o600);
   console.log(`  Secret saved to Cloudflare Worker and ${configPath} (mode 0600). Token not printed.`);
 
-  // Step 6: Deploy Worker
-  console.log("\n[6/7] Deploying Cloudflare Worker...");
+  // Step 8: Deploy Worker & Static Assets
+  console.log("\n[8/8] Deploying Cloudflare Worker & Static Assets...");
   const deployRes = runCommand("npx", ["wrangler", "deploy"], { cwd: WORKER_DIR });
   if (deployRes.status !== 0) {
     throw new Error("Worker deployment failed.");
   }
 
-  // Step 7: Optional CLI symlink & Agent Skill
-  console.log("\n[7/7] Finalizing local tooling...");
+  // Finalizing local tooling
+  console.log("\nFinalizing local tooling...");
   if (installCli) {
     fs.chmodSync(CLI_ENTRY_PATH, 0o755);
     fs.mkdirSync(localBinDir, { recursive: true });

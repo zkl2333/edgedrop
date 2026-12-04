@@ -5,8 +5,7 @@ import {
   verifyPassword,
   verifyUnlockCookie,
 } from "./crypto";
-import { renderHomePage } from "./homePage";
-import { renderLlmsTxt } from "./llms";
+import { buildCopyForAiPrompt, renderLlmsTxt } from "./llms";
 import { handleMcpRequest } from "./mcp";
 import {
   renderBadRequestPage,
@@ -50,6 +49,13 @@ import {
   renderImageViewerPage,
   renderMarkdownViewerPage,
 } from "./viewer";
+
+function safeJsonForScript(value: unknown): string {
+  return JSON.stringify(value)
+    .replaceAll("<", "\\u003c")
+    .replaceAll(">", "\\u003e")
+    .replaceAll("&", "\\u0026");
+}
 
 async function isAuthorized(request: Request, env: Env): Promise<boolean> {
   if (!env.API_TOKEN || env.API_TOKEN.length === 0) {
@@ -324,7 +330,11 @@ export default {
     const pathname = url.pathname;
     const origin = url.origin;
 
-    // 1. Health & Landing & Static root utilities
+    // 1. Static assets (/_home/*) & Health & Landing & Static root utilities
+    if (pathname.startsWith("/_home/") && (request.method === "GET" || request.method === "HEAD")) {
+      return env.ASSETS.fetch(request);
+    }
+
     if (pathname === "/health" && (request.method === "GET" || request.method === "HEAD")) {
       const { limits, ttlPolicy, publicUpload } = getInstanceSummaries(env);
       return jsonResponse({
@@ -351,14 +361,41 @@ export default {
 
     if (pathname === "/" && (request.method === "GET" || request.method === "HEAD")) {
       const { limits, ttlPolicy, publicUpload } = getInstanceSummaries(env);
-      const res = prefersMarkdown(request.headers.get("Accept"))
-        ? markdownResponse(renderLlmsTxt(origin, limits, ttlPolicy, publicUpload), 200, {
-            Vary: "Accept",
-          })
-        : htmlResponse(renderHomePage(origin, limits, ttlPolicy, publicUpload), 200, {
-            "Cache-Control": "public, max-age=60",
-            Vary: "Accept",
-          });
+      if (prefersMarkdown(request.headers.get("Accept"))) {
+        const res = markdownResponse(renderLlmsTxt(origin, limits, ttlPolicy, publicUpload), 200, {
+          Vary: "Accept",
+        });
+        return request.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
+      }
+
+      const assetRes = await env.ASSETS.fetch(new Request(new URL("/index.html", request.url), { method: "GET" }));
+      if (!assetRes.ok) {
+        return htmlResponse("Homepage bundle not found", 500);
+      }
+
+      const rawHtml = await assetRes.text();
+      const bootPayload = {
+        origin: origin.replace(/\/+$/, ""),
+        version: SERVICE_VERSION,
+        limits: {
+          maxDemoBytes: limits.maxDemoBytes,
+          maxFileBytes: limits.maxFileBytes,
+          maxFiles: limits.maxFiles,
+          maxRequestBytes: limits.maxRequestBytes,
+        },
+        ttlPolicy,
+        publicUpload,
+        copyPrompt: buildCopyForAiPrompt(origin, publicUpload),
+      };
+      const bootScript = `<script id="__DEMO_SHARE_BOOT__" type="application/json">${safeJsonForScript(bootPayload)}</script>`;
+      const injectedHtml = rawHtml.includes("<!--__DEMO_SHARE_BOOT__-->")
+        ? rawHtml.replace("<!--__DEMO_SHARE_BOOT__-->", bootScript)
+        : rawHtml.replace("</head>", `${bootScript}\n</head>`);
+
+      const res = htmlResponse(injectedHtml, 200, {
+        "Cache-Control": "public, max-age=60",
+        Vary: "Accept",
+      });
       return request.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
     }
 

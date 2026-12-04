@@ -1,4 +1,5 @@
 export interface Env {
+  ASSETS: Fetcher;
   DEMOS: R2Bucket;
   API_TOKEN: string;
   MAX_DEMO_BYTES?: string;

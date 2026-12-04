@@ -7,6 +7,8 @@ description: Publish and manage static HTML, Markdown (.md), images, or multi-fi
 
 Use the `edgedrop` CLI (`~/.local/bin/edgedrop` or `edgedrop` in `PATH`) to publish HTML files, Markdown documents, images, or static directories to a Cloudflare Workers + R2 EdgeDrop instance (e.g. `https://drop.example.com/<slug>/`).
 
+> **Ephemeral Sharing Only — NOT Persistent Storage:** Do not use EdgeDrop as permanent storage, a long-term image host, an asset CDN, or a backup store. All pages expire automatically (default `24h`, capped at `MAX_TTL`, typically `7d`; permanent links are rejected), return `410 Gone` after expiration, and are physically purged daily (`0 3 * * * UTC`). Always tell the user the returned `expiresAt` timestamp when sharing a link.
+
 ## When to Use
 
 - The user asks to share, host, or send a live link for an HTML prototype, interactive visualization, Markdown report/notes (`.md` / `.markdown`), image (`.png` / `.jpg` / `.jpeg` / `.webp` / `.gif` / `.svg`), or static frontend build folder.

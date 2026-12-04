@@ -378,6 +378,10 @@ export default {
       return request.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
     }
 
+    if (pathname === "/llm.txt" && (request.method === "GET" || request.method === "HEAD")) {
+      return Response.redirect(new URL("/llms.txt", request.url).toString(), 301);
+    }
+
     if (pathname === "/llms.txt" && (request.method === "GET" || request.method === "HEAD")) {
       const { limits, ttlPolicy, rateLimitPerHour, publicStatsEnabled } = getInstanceSummaries(env);
       const md = renderLlmsTxt(origin, limits, ttlPolicy, rateLimitPerHour, publicStatsEnabled);

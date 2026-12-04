@@ -19,7 +19,13 @@ export function renderLlmsTxt(
 
   return `# EdgeDrop — AI Agent Guide
 
-> Open-source instant publisher for HTML prototypes, static builds, Markdown docs, and images on Cloudflare Workers + R2.
+> Instant temporary publisher for HTML prototypes, static builds, Markdown docs, and images on Cloudflare Workers + R2.
+>
+> **IMPORTANT — Ephemeral Storage Only (NOT Persistent Storage):**
+> - **Do NOT use \`${cleanOrigin}\` as persistent storage, a permanent image host, an asset CDN, a backup store, or production hosting.**
+> - Every published page expires automatically (default \`${ttlPolicy.defaultTtl}\`, max \`${ttlPolicy.maxTtl}\`; permanent links / \`ttl: "never"\` are rejected with HTTP \`400\`).
+> - Expired pages immediately return HTTP \`410 Gone\` and are **permanently deleted** from R2 by scheduled cleanup (\`${CLEANUP_SCHEDULE_LABEL}\`).
+> - When returning a published URL to the user, **always state its \`expiresAt\` expiration time** so they know it is temporary.
 
 ## 1. Endpoints
 
@@ -35,10 +41,12 @@ export function renderLlmsTxt(
 
 ## 2. Publishing Rules & Quotas
 
-- **Direct publish**: No login or global token required. Omit \`slug\` when creating a new page; the server assigns a random 8-character URL and returns a one-time \`editToken\` (\`ede_...\`).
-- **Update & delete isolation**: Pass the existing \`slug\` together with its \`editToken\` (via \`X-Edit-Token\` header, \`Authorization: Bearer <editToken>\`, or \`editToken\` field) to update in place or delete.
-- **Expiration**: Defaults to \`${ttlPolicy.defaultTtl}\`, configurable up to \`${ttlPolicy.maxTtl}\`. Expired pages return \`410 Gone\` and are purged daily.
+- **Direct publish**: Omit \`slug\` when creating a new page; the server assigns a random 8-character URL and returns a one-time \`editToken\` (\`ede_...\`).
+- **Update & delete isolation**: Pass the existing \`slug\` together with its \`editToken\` (via \`X-Edit-Token\` header, \`Authorization: Bearer <editToken>\`, or \`editToken\` field) to update in place or delete. Never print \`editToken\` inside published HTML.
+- **Expiration & cleanup**: Defaults to \`${ttlPolicy.defaultTtl}\`, configurable up to \`${ttlPolicy.maxTtl}\`. Permanent storage is unsupported; expired content is physically purged daily at \`${CLEANUP_SCHEDULE_LABEL}\`.
+- **Single-page password gate**: Optional \`password\` protects a page with salted SHA-256 + per-page HMAC HttpOnly cookie unlock (\`POST /:slug/_unlock\`); pass \`clearPassword: true\` on update to remove it.
 - **Size & rate limits**: ${formatBytes(limits.maxDemoBytes)} per page, ${formatBytes(limits.maxFileBytes)} per file, up to ${limits.maxFiles} files, ${formatBytes(limits.maxRequestBytes)} max HTTP request body, rate limit ${rateLimitLine}.
+- **Privacy**: No server-side page listing endpoint exists; \`/robots.txt\` disallows indexing.
 
 ## 3. Remote MCP (\`POST ${cleanOrigin}/mcp\`)
 
@@ -71,7 +79,7 @@ Tools:
 \`\`\`bash
 curl -sS -X POST ${cleanOrigin}/api/publish \\
   -H "Content-Type: application/json" \\
-  -d '{"title":"Demo","files":[{"path":"index.html","content":"<!doctype html><h1>Hello</h1>"}]}'
+  -d '{"title":"Demo","ttl":"24h","files":[{"path":"index.html","content":"<!doctype html><h1>Hello</h1>"}]}'
 \`\`\`
 
 ## 5. CLI (\`edgedrop\`, Node.js >= 20)
@@ -80,8 +88,8 @@ curl -sS -X POST ${cleanOrigin}/api/publish \\
 # Publish HTML, Markdown, image, or build directory
 # One-time editToken is saved automatically to ~/.config/edgedrop/drops.json (0600)
 edgedrop ./prototype.html --url ${cleanOrigin}
-edgedrop ./report.md --url ${cleanOrigin} --title "Design Review"
-edgedrop ./mockup.png --url ${cleanOrigin} --ttl 7d
+edgedrop ./report.md --url ${cleanOrigin} --title "Design Review" --ttl ${ttlPolicy.maxTtl}
+edgedrop ./mockup.png --url ${cleanOrigin}
 edgedrop ./dist --url ${cleanOrigin} --entry index.html
 
 # Update in place, password-gate, pre-flight CDN check, local list, delete

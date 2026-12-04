@@ -60,6 +60,7 @@ const RESERVED_SLUGS = new Set([
   "api",
   "mcp",
   "health",
+  "llm.txt",
   "llms.txt",
   "robots.txt",
   "favicon.ico",

@@ -116,7 +116,7 @@ async function handleUnlockPost(request: Request, env: Env, slug: string): Promi
       renderUnlockPage({
         slug,
         title: meta.title,
-        error: "密码不正确，请重试 / Incorrect password.",
+        error: "密码不正确，请重新输入。",
         next: getSafeNextPath(slug, nextPath),
       }),
       401,

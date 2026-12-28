@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "zh-CN"
+early_access: false
+tone_instructions: "聚焦安全边界、鉴权绕过、注入风险与边缘运行时边界错误，免客套寒暄，不纠结主观代码风格。"
+
+reviews:
+  profile: "chill"
+  high_level_summary: true
+  collapse_walkthrough: true
+  sequence_diagrams: true
+  poem: false
+  in_progress_fortune: false
+  path_filters:
+    - "!**/dist/**"
+    - "!**/*.lock"
+  path_instructions:
+    - path: "worker/**"
+      instructions: |
+        重点检查 Cloudflare Workers 鉴权与解锁校验绕过、R2 对象键路径穿越、临时产物过期清理一致性、CSP/XSS 注入防护及远程 MCP 输入参数校验。
+    - path: "{web,cli}/**"
+      instructions: |
+        重点检查静态页面与解锁页 DOM XSS 风险、口令/令牌意外外泄及零依赖 CLI 异常退出处理。
+  auto_review:
+    enabled: true
+    drafts: false
